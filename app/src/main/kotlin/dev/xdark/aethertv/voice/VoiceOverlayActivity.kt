@@ -1,10 +1,12 @@
 package dev.xdark.aethertv.voice
 
+import android.Manifest
 import android.app.Activity
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -105,6 +107,21 @@ class VoiceOverlayActivity : Activity(), RecognitionListener {
         }
     }
 
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_RECORD_AUDIO) {
+            if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+                startRecognition()
+            } else {
+                showErrorAndClose("Нет разрешения на микрофон")
+            }
+        }
+    }
+
     override fun onDestroy() {
         RemoteBridge.sendVoiceListeningState(this, false)
         runCatching { unregisterReceiver(stopListeningReceiver) }
@@ -114,6 +131,13 @@ class VoiceOverlayActivity : Activity(), RecognitionListener {
     }
 
     private fun startRecognition() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            siriOrb.setState(SiriOrbView.OrbState.CONNECTING)
+            titleText.text = "Нужен доступ к микрофону"
+            subtitleText.text = "Подтвердите системный запрос разрешения"
+            runCatching { requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_RECORD_AUDIO) }
+            return
+        }
         val prefs = VoiceAppRouter.readVoicePrefs(this)
         val onlineAvailable = VoiceServiceInstaller.isReadyForOnlineRecognition(this) && isNetworkOnline()
         val offlineAvailable = VoskModelStore.isInstalled(this)
@@ -581,6 +605,7 @@ class VoiceOverlayActivity : Activity(), RecognitionListener {
     ).toInt()
 
     companion object {
+        private const val REQ_RECORD_AUDIO = 4109
         const val MODE_COMMAND = "command"
         const val MODE_IN_APP = "in_app"
         const val MODE_DICTATE = "dictate"

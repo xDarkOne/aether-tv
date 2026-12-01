@@ -56,6 +56,14 @@ class AetherAccessibilityService : AccessibilityService() {
     @Volatile
     private var keyFilterEnabled = true
     @Volatile
+    private var inSystemSensitiveUi = false
+    @Volatile
+    private var openOnPowerOn = true
+    @Volatile
+    private var remoteServiceDisabledByUser = false
+    @Volatile
+    private var excludedKeyPackages: Set<String> = emptySet()
+    @Volatile
     private var cecVolumeOsdEnabled = true
     @Volatile
     private var thermalHudEnabled = false
@@ -143,7 +151,7 @@ class AetherAccessibilityService : AccessibilityService() {
                     }
                     if (screenWentOff) {
                         screenWentOff = false
-                        if (isOpenOnPowerOnEnabled()) {
+                        if (!remoteServiceDisabledByUser && openOnPowerOn) {
                             suppressStockUntil = SystemClock.elapsedRealtime() + 10_000L
                             openAetherHome(openSearch = false)
                         }
@@ -251,7 +259,9 @@ class AetherAccessibilityService : AccessibilityService() {
 
         scope.launch {
             ViddaTelemetryHub.state.collect { telemetry ->
-                systemOsdOverlay.updateThermalHud(thermalHudEnabled, telemetry, thermalHudPositionId)
+                if (!inSystemSensitiveUi && !remoteServiceDisabledByUser) {
+                    systemOsdOverlay.updateThermalHud(thermalHudEnabled, telemetry, thermalHudPositionId)
+                }
                 pushRemoteStateToUi()
             }
         }
@@ -307,16 +317,45 @@ class AetherAccessibilityService : AccessibilityService() {
 
         recentTracker.onWindowChanged(pkg)
 
-        // CRITICAL Hisense Vidda watchdog protection (from VoiceKey):
-        // Disabling FLAG_REQUEST_FILTER_KEY_EVENTS while Android Settings / Developer Options
-        // is in foreground prevents Hisense system_server deadlocks and reboots!
-        val inSettings = pkg.contains("settings", ignoreCase = true) && pkg != packageName
-        setKeyFilterEnabled(!inSettings)
+        if (remoteServiceDisabledByUser) {
+            setKeyFilterEnabled(false)
+            return
+        }
 
-        // Cover sneaky VIDAA stock launcher popups right after power-on
-        if (SystemClock.elapsedRealtime() < suppressStockUntil && isStockViddaLauncher(pkg, cls)) {
+        // CRITICAL Hisense Vidda watchdog & Android 11+ tapjacking protection:
+        // Disabling FLAG_REQUEST_FILTER_KEY_EVENTS AND hiding OSD overlays whenever Android Settings,
+        // PermissionController, PackageInstaller, or SystemUI dialogs are in foreground prevents
+        // Hisense system_server deadlocks / 60s watchdog reboots AND unblocks permission grant clicks!
+        val sensitive = isSystemSensitivePackage(pkg)
+        if (sensitive != inSystemSensitiveUi) {
+            inSystemSensitiveUi = sensitive
+            if (::systemOsdOverlay.isInitialized) {
+                if (sensitive) {
+                    systemOsdOverlay.hideAll()
+                } else {
+                    systemOsdOverlay.updateThermalHud(thermalHudEnabled, ViddaTelemetryHub.state.value, thermalHudPositionId)
+                }
+            }
+        }
+        setKeyFilterEnabled(!sensitive)
+
+        // Cover sneaky VIDAA stock launcher popups right after power-on (ONLY when auto-start is enabled)
+        if (openOnPowerOn && SystemClock.elapsedRealtime() < suppressStockUntil && isStockViddaLauncher(pkg, cls)) {
             openAetherHome(openSearch = false)
         }
+    }
+
+    private fun isSystemSensitivePackage(pkg: String): Boolean {
+        if (pkg == packageName) return false
+        val low = pkg.lowercase()
+        return low == "android" ||
+            low == "com.android.systemui" ||
+            low.contains("settings") ||
+            low.contains("permission") ||
+            low.contains("packageinstaller") ||
+            low.contains("installer") ||
+            low.contains("tvsettings") ||
+            low.contains("google.android.gms")
     }
 
     private fun setKeyFilterEnabled(on: Boolean) {
@@ -333,6 +372,8 @@ class AetherAccessibilityService : AccessibilityService() {
     }
 
     override fun onKeyEvent(event: KeyEvent): Boolean {
+        if (remoteServiceDisabledByUser || inSystemSensitiveUi) return false
+
         // 0. Interactive custom remote button capture mode (from Settings -> Кнопки пульта)
         if (capturingKey) {
             if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
@@ -407,9 +448,9 @@ class AetherAccessibilityService : AccessibilityService() {
             if (controlCenterOverlay.onKeyEvent(event)) return true
         }
 
-        // 2. Respect per-app key-interception exclusion list
+        // 2. Respect per-app key-interception exclusion list (cached in RAM — zero disk I/O in onKeyEvent!)
         val fg = recentTracker.foregroundPackage
-        if (fg != null && fg in readExcludedKeyPackages()) {
+        if (fg != null && (fg in excludedKeyPackages || isSystemSensitivePackage(fg))) {
             return false
         }
 
@@ -709,6 +750,30 @@ class AetherAccessibilityService : AccessibilityService() {
 
     fun reloadAllPreferences() {
         val json = readPrefsJson()
+        openOnPowerOn = json?.optBoolean("openOnPowerOn", true) ?: true
+        remoteServiceDisabledByUser = json?.optBoolean("remoteServiceDisabledByUser", false) ?: false
+        excludedKeyPackages = buildSet {
+            val arr = json?.optJSONArray("excludedKeyPackages")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val s = arr.optString(i)
+                    if (s.isNotBlank()) add(s)
+                }
+            }
+        }
+
+        if (remoteServiceDisabledByUser) {
+            setKeyFilterEnabled(false)
+            if (::switcherOverlay.isInitialized) switcherOverlay.hide()
+            if (::controlCenterOverlay.isInitialized) controlCenterOverlay.hide()
+            if (::systemOsdOverlay.isInitialized) systemOsdOverlay.hideAll()
+            if (::cecThermalMonitor.isInitialized) cecThermalMonitor.configure(false, false)
+            if (::sleepWatcher.isInitialized) sleepWatcher.configureAutoSleep(0)
+            AetherHealJob.cancelAll(this)
+            runCatching { disableSelf() }
+            return
+        }
+
         cecVolumeOsdEnabled = json?.optBoolean("cecVolumeOsdEnabled", true) ?: true
         thermalHudEnabled = json?.optBoolean("thermalHudEnabled", false) ?: false
         thermalHudPositionId = json?.optString("thermalHudPositionId", ThermalHudPosition.TOP_CENTER.id)

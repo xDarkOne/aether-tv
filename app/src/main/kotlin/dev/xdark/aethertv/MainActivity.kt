@@ -1,10 +1,13 @@
 package dev.xdark.aethertv
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -19,6 +22,15 @@ import dev.xdark.aethertv.vidda.AetherHealJob
 class MainActivity : ComponentActivity() {
     private val viewModel: LauncherViewModel by viewModels()
 
+    private val micPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        viewModel.refreshVoiceEnvironment()
+        if (granted) {
+            viewModel.showToast("Доступ к микрофону выдан ✓")
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -26,16 +38,27 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             TvOsTheme {
-                HomeScreen(viewModel = viewModel)
+                HomeScreen(
+                    viewModel = viewModel,
+                    onRequestMicPermission = { requestMicPermissionIfNeeded() },
+                )
             }
         }
         // Eliminate redundant 1080p window background overdraw on TV GPU
         window.setBackgroundDrawable(null)
-        AetherHealJob.schedulePeriodic(this)
-        AetherHealJob.scheduleCheckSoon(this, delayMs = 2_000L)
-        AccessibilityHealer.ensureRunningAsync(this, delayMs = 600L)
-        AccessibilityHealer.bootstrapPermissionsViaAdbAsync(this)
+        if (!AccessibilityHealer.isDisabledByUser(this)) {
+            AetherHealJob.schedulePeriodic(this)
+            AetherHealJob.scheduleCheckSoon(this, delayMs = 2_000L)
+            AccessibilityHealer.ensureRunningAsync(this, delayMs = 600L)
+            AccessibilityHealer.bootstrapPermissionsViaAdbAsync(this)
+        }
         handleIncomingIntent(intent)
+    }
+
+    private fun requestMicPermissionIfNeeded() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            runCatching { micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO) }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -47,7 +70,9 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         hideSystemBars()
-        AccessibilityHealer.ensureRunningAsync(this, delayMs = 300L)
+        if (!AccessibilityHealer.isDisabledByUser(this)) {
+            AccessibilityHealer.ensureRunningAsync(this, delayMs = 300L)
+        }
         viewModel.onHomeResumed()
         viewModel.refreshInputs()
         viewModel.refreshTvMedia(offerAuth = false)

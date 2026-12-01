@@ -156,6 +156,9 @@ class ViddaCecThermalMonitor(
             } else {
                 stopLogcatStream()
             }
+        } else if (needStream && (monitorJob == null || monitorJob?.isActive != true)) {
+            // Re-arm after user explicitly connects ADB or toggles settings
+            startLogcatStream()
         }
     }
 
@@ -225,16 +228,31 @@ class ViddaCecThermalMonitor(
     private fun startLogcatStream() {
         monitorJob?.cancel()
         monitorJob = scope.launch(Dispatchers.IO) {
+            var consecutiveFailures = 0
             while (isActive && wantStream) {
                 expectingAudioStatusPayload = false
-                // Ensure logd is running on Vidda C2 Ultra (stopped by default in stock firmware)
-                localAdb.shell("setprop ctl.start logd", offerKey = false, timeoutMillis = 2_500)
-                delay(350L)
+                // Ensure logd is running on Vidda C2 Ultra (stopped by default in stock firmware).
+                // If local ADB is unavailable/unauthorized, do NOT hammer 127.0.0.1:5555 in a tight loop!
+                val logdRes = localAdb.shell("setprop ctl.start logd", offerKey = false, timeoutMillis = 2_000)
+                if (logdRes !is AdbShellResult.Ok) {
+                    ViddaTelemetryHub.setStreamConnected(false)
+                    consecutiveFailures++
+                    if (consecutiveFailures >= 3) {
+                        // Stop polling until screen wakes, ADB is authorized, or settings are reloaded
+                        break
+                    }
+                    delay(consecutiveFailures * 12_000L)
+                    continue
+                }
+                delay(300L)
 
+                var connectedOnce = false
                 val ok = localAdb.streamShell(
                     command = "logcat -T 1 -v tag -s TVMW@HDMI_CEC:I TVMW@laserctrl:I TVMW@energy:I tilwrapper@hdmi:I",
                     isStillActive = { isActive && wantStream },
                     onConnected = {
+                        connectedOnce = true
+                        consecutiveFailures = 0
                         ViddaTelemetryHub.setStreamConnected(true)
                         // One gentle silent sync after startup settles so we know the real soundbar digit
                         scheduleAudioStatusPoll(delayMs = 1_500L, silent = true)
@@ -243,7 +261,14 @@ class ViddaCecThermalMonitor(
                 )
                 ViddaTelemetryHub.setStreamConnected(false)
                 if (!isActive || !wantStream) break
-                delay(if (ok) 1_500L else 5_000L)
+                if (connectedOnce || ok) {
+                    consecutiveFailures = 0
+                    delay(2_000L)
+                } else {
+                    consecutiveFailures++
+                    if (consecutiveFailures >= 3) break
+                    delay(consecutiveFailures * 12_000L)
+                }
             }
         }
     }

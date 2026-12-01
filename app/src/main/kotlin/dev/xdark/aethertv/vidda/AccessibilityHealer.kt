@@ -4,12 +4,14 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.provider.Settings
+import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 
 /**
  * Multi-tier self-healer for AetherAccessibilityService across normal reboots,
@@ -28,8 +30,42 @@ object AccessibilityHealer {
 
     private const val VOICE_SERVICE_PKG = "org.vidda.googlevoicesearch"
 
+    fun isDisabledByUser(context: Context): Boolean = runCatching {
+        val f = File(context.applicationContext.filesDir, "aether_prefs.json")
+        if (!f.isFile) false else JSONObject(f.readText()).optBoolean("remoteServiceDisabledByUser", false)
+    }.getOrDefault(false)
+
+    suspend fun disableOnlySelf(context: Context): Boolean {
+        val appCtx = context.applicationContext
+        AetherHealJob.cancelAll(appCtx)
+        val myComponent = "${appCtx.packageName}/${AetherAccessibilityService::class.java.name}"
+        val myShort = "${appCtx.packageName}/.vidda.AetherAccessibilityService"
+        val hasWriteSecure = appCtx.checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS) ==
+            PackageManager.PERMISSION_GRANTED
+        if (hasWriteSecure) {
+            val ok = runCatching {
+                val cr = appCtx.contentResolver
+                val current = Settings.Secure.getString(cr, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty()
+                val remaining = current.split(':')
+                    .map { it.trim() }
+                    .filter { it.isNotBlank() && it != myComponent && it != myShort }
+                Settings.Secure.putString(cr, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, remaining.joinToString(":"))
+                if (remaining.isEmpty()) {
+                    Settings.Secure.putInt(cr, Settings.Secure.ACCESSIBILITY_ENABLED, 0)
+                }
+                true
+            }.getOrDefault(false)
+            if (ok) return true
+        }
+        return LocalAdbClient(appCtx).disableAccessibilityService(
+            packageName = appCtx.packageName,
+            serviceClassName = AetherAccessibilityService::class.java.name,
+        )
+    }
+
     fun ensureRunningAsync(context: Context, delayMs: Long = 0L) {
         val appCtx = context.applicationContext
+        if (isDisabledByUser(appCtx)) return
         if (!healing.compareAndSet(false, true)) return
         scope.launch {
             try {
@@ -41,8 +77,12 @@ object AccessibilityHealer {
         }
     }
 
-    suspend fun ensureRunningSuspend(context: Context): Boolean {
+    suspend fun ensureRunningSuspend(context: Context, force: Boolean = false): Boolean {
         val appCtx = context.applicationContext
+        if (!force && isDisabledByUser(appCtx)) {
+            AetherHealJob.cancelAll(appCtx)
+            return false
+        }
         val myComponent = "${appCtx.packageName}/${AetherAccessibilityService::class.java.name}"
 
         // Already bound & running in system -> just make sure permissions are bootstrapped

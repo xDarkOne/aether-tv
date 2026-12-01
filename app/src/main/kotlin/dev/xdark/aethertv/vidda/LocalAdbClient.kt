@@ -120,6 +120,25 @@ class LocalAdbClient(private val context: Context) {
         return r1 is AdbShellResult.Ok && r2 is AdbShellResult.Ok
     }
 
+    /** Removes ONLY the specified component from enabled_accessibility_services (preserves ViddaCecFix). */
+    suspend fun disableAccessibilityService(packageName: String, serviceClassName: String): Boolean {
+        val full = "$packageName/$serviceClassName"
+        val short = "$packageName/.${serviceClassName.removePrefix("$packageName.")}"
+        val existing = when (val cur = shell("settings get secure enabled_accessibility_services", false, 3_000)) {
+            is AdbShellResult.Ok -> cur.output.trim().takeUnless { it == "null" || it.isBlank() }.orEmpty()
+            else -> return false
+        }
+        val remaining = existing.split(':')
+            .map { it.trim() }
+            .filter { it.isNotBlank() && it != full && it != short }
+        val joined = remaining.joinToString(":")
+        val r1 = shell("settings put secure enabled_accessibility_services '$joined'", false, 3_000)
+        if (remaining.isEmpty()) {
+            shell("settings put secure accessibility_enabled 0", false, 2_000)
+        }
+        return r1 is AdbShellResult.Ok
+    }
+
     suspend fun forceStopPackage(packageName: String): Boolean {
         if (!packageName.matches(Regex("[a-zA-Z0-9_\\.]+"))) return false
         return shell("am force-stop $packageName", offerKey = false, timeoutMillis = 3_000) is AdbShellResult.Ok
@@ -364,8 +383,8 @@ private class LocalAdbConn private constructor(
         ): LocalAdbConn? {
             val socket = Socket()
             try {
-                socket.connect(InetSocketAddress(host, port), 1_500)
-                socket.soTimeout = 4_000
+                socket.connect(InetSocketAddress(host, port), 450)
+                socket.soTimeout = if (offerKey) 4_000 else 2_500
                 val conn = LocalAdbConn(socket, socket.getInputStream(), socket.getOutputStream())
                 if (conn.handshake(key, offerKey, promptMillis)) return conn
             } catch (e: IOException) {

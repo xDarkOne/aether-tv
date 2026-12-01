@@ -23,6 +23,10 @@ class AetherHealJob : JobService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun onStartJob(params: JobParameters): Boolean {
+        if (AccessibilityHealer.isDisabledByUser(applicationContext)) {
+            cancelAll(applicationContext)
+            return false
+        }
         scope.launch {
             runCatching {
                 AccessibilityHealer.ensureRunningSuspend(applicationContext)
@@ -48,6 +52,10 @@ class AetherHealJob : JobService() {
         private const val INTERVAL_MS = 15L * 60L * 1000L
 
         fun schedulePeriodic(context: Context) {
+            if (AccessibilityHealer.isDisabledByUser(context)) {
+                cancelAll(context)
+                return
+            }
             val scheduler = context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler ?: return
             if (scheduler.getPendingJob(PERIODIC_JOB_ID) != null) return
             val info = JobInfo.Builder(
@@ -61,6 +69,10 @@ class AetherHealJob : JobService() {
         }
 
         fun scheduleCheckSoon(context: Context, delayMs: Long = 2_000L) {
+            if (AccessibilityHealer.isDisabledByUser(context)) {
+                cancelAll(context)
+                return
+            }
             val scheduler = context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler ?: return
             val info = JobInfo.Builder(
                 ONESHOT_JOB_ID,
@@ -70,6 +82,14 @@ class AetherHealJob : JobService() {
                 .setOverrideDeadline(delayMs + 10_000L)
                 .build()
             runCatching { scheduler.schedule(info) }
+        }
+
+        fun cancelAll(context: Context) {
+            val scheduler = context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler ?: return
+            runCatching {
+                scheduler.cancel(PERIODIC_JOB_ID)
+                scheduler.cancel(ONESHOT_JOB_ID)
+            }
         }
     }
 }

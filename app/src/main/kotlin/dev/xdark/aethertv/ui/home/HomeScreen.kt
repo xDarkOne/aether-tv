@@ -46,6 +46,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
@@ -113,9 +114,12 @@ import dev.xdark.aethertv.ui.theme.TvOsTypography
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalComposeUiApi::class)
 @Composable
-fun HomeScreen(viewModel: LauncherViewModel) {
+fun HomeScreen(
+    viewModel: LauncherViewModel,
+    onRequestMicPermission: () -> Unit = {},
+) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
@@ -175,8 +179,8 @@ fun HomeScreen(viewModel: LauncherViewModel) {
         }
     }
 
-    LaunchedEffect(state.isLoading, state.dockApps.isNotEmpty()) {
-        if (!state.isLoading && state.dockApps.isNotEmpty() && !hasRequestedInitialFocus) {
+    LaunchedEffect(state.isLoading, state.dockApps.isNotEmpty(), state.hasAnyModalOpen) {
+        if (!state.isLoading && state.dockApps.isNotEmpty() && !hasRequestedInitialFocus && !state.hasAnyModalOpen) {
             hasRequestedInitialFocus = true
             runCatching { firstDockFocus.requestFocus() }
         }
@@ -419,12 +423,22 @@ fun HomeScreen(viewModel: LauncherViewModel) {
             }
 
             // 2. Authentic tvOS 27 Layout: 66% Top Shelf + Liquid Glass Dock + Continue Watching + Grid + Channels
-            CompositionLocalProvider(LocalBringIntoViewSpec provides tvOsBringIntoView) {
-                LazyColumn(
-                    state = listState,
-                    contentPadding = PaddingValues(bottom = 56.dp),
-                    modifier = Modifier.fillMaxSize(),
-                ) {
+            // CRITICAL: Completely block D-pad focus on the background Home content whenever ANY modal
+            // (SetupWizard, ControlCenter, ContextMenu, etc.) is open so the cursor can NEVER escape behind it!
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .focusProperties {
+                        canFocus = !state.hasAnyModalOpen
+                        enter = { if (state.hasAnyModalOpen) FocusRequester.Cancel else FocusRequester.Default }
+                    },
+            ) {
+                CompositionLocalProvider(LocalBringIntoViewSpec provides tvOsBringIntoView) {
+                    LazyColumn(
+                        state = listState,
+                        contentPadding = PaddingValues(bottom = 56.dp),
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
                     item(key = "hero_and_dock") {
                         var isDockAddFocused by remember { mutableStateOf(false) }
                         Column(modifier = Modifier.fillMaxWidth()) {
@@ -542,6 +556,7 @@ fun HomeScreen(viewModel: LauncherViewModel) {
                         }
                     }
                 }
+                }
             }
 
             // 3. Night Dimmer Scrim for dark-room projector viewing (manual or auto 23:00–07:00 schedule)
@@ -622,7 +637,7 @@ fun HomeScreen(viewModel: LauncherViewModel) {
                 onOpenSetupWizard = viewModel::openSetupWizard,
                 onCheckOrInstallUpdate = viewModel::checkOrInstallAppUpdate,
                 onToggleAerialVideoScreensaver = viewModel::toggleAerialVideoScreensaver,
-                onEnableViddaRemote = viewModel::enableViddaRemote,
+                onEnableViddaRemote = viewModel::toggleViddaRemote,
                 onToggleOpenOnPowerOn = viewModel::toggleOpenOnPowerOn,
                 onToggleFocusSounds = viewModel::toggleFocusSounds,
                 onConnectOrRefreshAdb = viewModel::connectOrRefreshAdb,
@@ -934,6 +949,7 @@ fun HomeScreen(viewModel: LauncherViewModel) {
                 onEnableAetherKeyboard = viewModel::enableAetherKeyboardExplicit,
                 onInstallVoiceServiceApk = viewModel::installVoiceServiceApk,
                 onDownloadVoskModel = viewModel::downloadVoskModel,
+                onRequestMicPermission = onRequestMicPermission,
                 onFinishWizard = viewModel::finishSetupWizard,
             )
 

@@ -1,5 +1,7 @@
 package dev.xdark.aethertv.ui.components
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.view.KeyEvent as AndroidKeyEvent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
@@ -7,6 +9,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,6 +25,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Keyboard
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.SettingsRemote
+import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -30,6 +40,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
@@ -39,11 +50,14 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
 import dev.xdark.aethertv.model.AdbStatus
 import dev.xdark.aethertv.ui.theme.TvOsColors
@@ -53,37 +67,37 @@ import dev.xdark.aethertv.voice.VoskModelState
 import kotlinx.coroutines.delay
 
 private enum class SetupStep(
-    val icon: String,
+    val icon: ImageVector,
     val title: String,
     val headline: String,
     val description: String,
 ) {
     WELCOME(
-        icon = "✨",
+        icon = Icons.Rounded.AutoAwesome,
         title = "Добро пожаловать",
         headline = "Быстрая настройка Aether TV",
-        description = "За 4 шага мы подключим локальный ADB, перехват пульта Vidda (кнопки Home, 🎤 и CEC громкость), системную клавиатуру и голосовой поиск Siri — чтобы всё работало надёжно и переживало любые перезагрузки.",
+        description = "За 4 шага мы подключим локальный ADB, перехват пульта Vidda (кнопки Home, микрофон и CEC громкость), системную клавиатуру и голосовой поиск Siri — чтобы всё работало надёжно и переживало любые перезагрузки.",
     ),
     ADB(
-        icon = "🔌",
+        icon = Icons.Rounded.Usb,
         title = "Локальный ADB",
         headline = "Подключение локального ADB",
         description = "Даёт доступ к лентам «Продолжить просмотр» (LAMPA, Кинопоиск, TizenTube), датчикам CPU/лазера и автоматически выдаёт разрешения для самолечения пульта без компьютера.",
     ),
     REMOTE(
-        icon = "🎮",
+        icon = Icons.Rounded.SettingsRemote,
         title = "Пульт Vidda",
         headline = "Перехват пульта и CEC OSD",
         description = "Включает изолированный сервис пульта (:remote): кнопка Home ведёт в Aether TV, двойное нажатие открывает недавние приложения, удержание — Пункт управления, а громкость саундбара показывается точно. ViddaCecFix сохраняется нетронутым.",
     ),
     KEYBOARD(
-        icon = "⌨",
+        icon = Icons.Rounded.Keyboard,
         title = "Клавиатура RU/EN",
         headline = "Системная клавиатура Aether",
-        description = "Удобная клавиатура в стиле Apple tvOS с русской/английской раскладкой и встроенной кнопкой диктовки 🎤 — работает во всех приложениях проектора.",
+        description = "Удобная клавиатура в стиле Apple tvOS с русской/английской раскладкой и встроенной кнопкой диктовки — работает во всех приложениях проектора.",
     ),
     VOICE(
-        icon = "🎙",
+        icon = Icons.Rounded.Mic,
         title = "Голосовой поиск",
         headline = "Голос Siri: онлайн и офлайн",
         description = "Для проекторов без Google-сервисов установите Vidda Voice Service в 1 клик. Также можно скачать офлайн-модель Vosk (~46 МБ) для распознавания без интернета. Приоритет для «Рутуб» автоматически отдан Futuba.",
@@ -97,6 +111,7 @@ private enum class SetupStep(
  *   Aether Keyboard IME, Vidda Voice Service APK, and Vosk Offline Model
  * - Skippable at any time and re-openable from Settings → «Мастер настройки Vidda»
  */
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun SetupWizardOverlay(
     visible: Boolean,
@@ -115,8 +130,10 @@ fun SetupWizardOverlay(
     onEnableAetherKeyboard: () -> Unit,
     onInstallVoiceServiceApk: () -> Unit,
     onDownloadVoskModel: () -> Unit,
+    onRequestMicPermission: () -> Unit = {},
     onFinishWizard: () -> Unit,
 ) {
+    val context = LocalContext.current
     AnimatedVisibility(
         visible = visible,
         enter = fadeIn(tween(170)),
@@ -127,10 +144,17 @@ fun SetupWizardOverlay(
         val primaryBtnFocus = remember { FocusRequester() }
         val secondaryBtnFocus = remember { FocusRequester() }
         val nextBtnFocus = remember { FocusRequester() }
+        val hasAppMicPerm = remember(visible, stepIndex, voiceServiceStatus) {
+            context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        }
 
-        LaunchedEffect(stepIndex) {
-            delay(45L)
-            runCatching { primaryBtnFocus.requestFocus() }
+        LaunchedEffect(visible, stepIndex) {
+            if (visible) {
+                delay(55L)
+                runCatching { primaryBtnFocus.requestFocus() }
+                delay(140L)
+                runCatching { primaryBtnFocus.requestFocus() }
+            }
         }
 
         fun isStepDone(s: SetupStep): Boolean = when (s) {
@@ -145,7 +169,11 @@ fun SetupWizardOverlay(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.78f))
+                .background(Color.Black.copy(alpha = 0.86f))
+                .focusGroup()
+                .focusProperties {
+                    exit = { FocusRequester.Cancel }
+                }
                 .onPreviewKeyEvent { ev ->
                     val native = ev.nativeKeyEvent
                     if (native.action == AndroidKeyEvent.ACTION_UP &&
@@ -269,11 +297,11 @@ fun SetupWizardOverlay(
                                                 if (done) TvOsColors.ActiveGreen else Color.White.copy(alpha = 0.12f),
                                             ),
                                     ) {
-                                        Text(
-                                            text = if (done) "✓" else s.icon,
-                                            color = Color.White,
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.Bold,
+                                        Icon(
+                                            imageVector = if (done) Icons.Rounded.Check else s.icon,
+                                            contentDescription = null,
+                                            tint = Color.White,
+                                            modifier = Modifier.size(16.dp),
                                         )
                                     }
                                     Column(modifier = Modifier.weight(1f)) {
@@ -328,7 +356,12 @@ fun SetupWizardOverlay(
                                             .background(TvOsColors.AccentBlue.copy(alpha = 0.24f))
                                             .border(1.dp, TvOsColors.AccentBlue.copy(alpha = 0.6f), CircleShape),
                                     ) {
-                                        Text(text = step.icon, fontSize = 20.sp)
+                                        Icon(
+                                            imageVector = step.icon,
+                                            contentDescription = null,
+                                            tint = Color.White,
+                                            modifier = Modifier.size(24.dp),
+                                        )
                                     }
                                     Text(
                                         text = step.headline,
@@ -468,6 +501,17 @@ fun SetupWizardOverlay(
                                         )
                                     }
                                     SetupStep.VOICE -> {
+                                        if (!hasAppMicPerm) {
+                                            WizardButton(
+                                                label = "Разрешить доступ к микрофону",
+                                                accent = true,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .focusRequester(primaryBtnFocus)
+                                                    .focusProperties { down = nextBtnFocus },
+                                                onClick = onRequestMicPermission,
+                                            )
+                                        }
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
                                             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -475,10 +519,10 @@ fun SetupWizardOverlay(
                                             val gvsReady = voiceServiceStatus.installed && voiceServiceStatus.hasRecordAudio
                                             WizardButton(
                                                 label = if (gvsReady) "Google Voice ✓" else "Установить Vidda Voice APK",
-                                                accent = !gvsReady,
+                                                accent = hasAppMicPerm && !gvsReady,
                                                 modifier = Modifier
                                                     .weight(1f)
-                                                    .focusRequester(primaryBtnFocus)
+                                                    .then(if (hasAppMicPerm) Modifier.focusRequester(primaryBtnFocus) else Modifier)
                                                     .focusProperties {
                                                         right = secondaryBtnFocus
                                                         down = nextBtnFocus

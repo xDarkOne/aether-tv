@@ -47,7 +47,9 @@ import dev.xdark.aethertv.model.RemoteAction
 import dev.xdark.aethertv.model.ThermalHudPosition
 import dev.xdark.aethertv.model.VoiceDefaultTarget
 import dev.xdark.aethertv.model.VoiceEngineMode
+import dev.xdark.aethertv.vidda.AccessibilityHealer
 import dev.xdark.aethertv.vidda.AetherAccessibilityService
+import dev.xdark.aethertv.vidda.AetherHealJob
 import dev.xdark.aethertv.vidda.AetherNotificationListener
 import dev.xdark.aethertv.vidda.HisenseInputController
 import dev.xdark.aethertv.vidda.HisenseVolumeController
@@ -491,17 +493,32 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             while (isActive) {
                 val now = Date()
                 val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+                val nextTime = timeFormat.format(now)
+                val nextShortDate = shortDateFormat.format(now).replace(".", "")
+                val nextFullDate = fullDateFormat.format(now)
+                val nextNight = hour >= 23 || hour < 7
                 val a11y = RemoteBridge.isAccessibilityEnabledInSystem(getApplication())
                 val remSleep = computeRemainingSleepMinutes()
-                _state.update {
-                    it.copy(
-                        timeText = timeFormat.format(now),
-                        shortDateText = shortDateFormat.format(now).replace(".", ""),
-                        fullDateText = fullDateFormat.format(now),
-                        isNightWindowActive = hour >= 23 || hour < 7,
-                        accessibilityActive = a11y,
-                        sleepTimerMinutes = remSleep ?: it.sleepTimerMinutes?.takeIf { remoteSleepEndsAtMs > 0L },
-                    )
+                _state.update { cur ->
+                    val nextSleep = remSleep ?: cur.sleepTimerMinutes?.takeIf { remoteSleepEndsAtMs > 0L }
+                    if (cur.timeText == nextTime &&
+                        cur.shortDateText == nextShortDate &&
+                        cur.fullDateText == nextFullDate &&
+                        cur.isNightWindowActive == nextNight &&
+                        cur.accessibilityActive == a11y &&
+                        cur.sleepTimerMinutes == nextSleep
+                    ) {
+                        cur
+                    } else {
+                        cur.copy(
+                            timeText = nextTime,
+                            shortDateText = nextShortDate,
+                            fullDateText = nextFullDate,
+                            isNightWindowActive = nextNight,
+                            accessibilityActive = a11y,
+                            sleepTimerMinutes = nextSleep,
+                        )
+                    }
                 }
                 delay(10_000L)
             }
@@ -742,17 +759,39 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     fun enableViddaRemote() {
         viewModelScope.launch {
-            val pkg = getApplication<Application>().packageName
-            val ok = localAdb.enableAccessibilityService(pkg, AetherAccessibilityService::class.java.name)
+            prefs = prefs.copy(remoteServiceDisabledByUser = false)
+            prefsStore.save(prefs)
+            AetherHealJob.schedulePeriodic(getApplication())
+            val ok = AccessibilityHealer.ensureRunningSuspend(getApplication(), force = true)
             delay(500L)
             val active = RemoteBridge.isAccessibilityEnabledInSystem(getApplication())
             _state.update { it.copy(accessibilityActive = active) }
-            if (ok) {
+            if (ok || active) {
+                RemoteBridge.sendReloadPrefs(getApplication())
                 RemoteBridge.sendPingRemote(getApplication())
                 showToast("Пульт Vidda (:remote + самолечение) включён")
             } else {
                 showToast("Сначала разрешите ADB в пункте «TV-каналы и Watch Next»")
             }
+        }
+    }
+
+    /** Cleanly toggles AetherAccessibilityService ON or OFF without ever touching ViddaCecFix. */
+    fun toggleViddaRemote() {
+        if (_state.value.accessibilityActive) {
+            viewModelScope.launch {
+                prefs = prefs.copy(remoteServiceDisabledByUser = true, openOnPowerOn = false)
+                prefsStore.save(prefs)
+                _state.update { it.copy(openOnPowerOn = false) }
+                RemoteBridge.sendReloadPrefs(getApplication())
+                AccessibilityHealer.disableOnlySelf(getApplication())
+                delay(400L)
+                val active = RemoteBridge.isAccessibilityEnabledInSystem(getApplication())
+                _state.update { it.copy(accessibilityActive = active) }
+                showToast("Служба пульта и автозапуск отключены (ViddaCecFix сохранён)")
+            }
+        } else {
+            enableViddaRemote()
         }
     }
 
@@ -1771,7 +1810,11 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         val next = !prefs.openOnPowerOn
         prefs = prefs.copy(openOnPowerOn = next)
         _state.update { it.copy(openOnPowerOn = next) }
-        viewModelScope.launch { prefsStore.save(prefs) }
+        viewModelScope.launch {
+            prefsStore.save(prefs)
+            RemoteBridge.sendReloadPrefs(getApplication())
+        }
+        showToast(if (next) "Автозапуск при включении включён" else "Автозапуск при включении отключён")
     }
 
     fun toggleFocusSounds() {

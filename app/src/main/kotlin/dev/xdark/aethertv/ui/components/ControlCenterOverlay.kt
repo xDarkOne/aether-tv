@@ -13,6 +13,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -37,12 +38,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Shape
@@ -75,6 +79,7 @@ private enum class CcPage { MAIN, HDMI, SETTINGS }
  * enriched with Monet Launcher power features: Weather, Now Playing, Glass/Poster styles,
  * Night Dimmer, Idle Screensaver, live ADB TV-Provider sync, and Backup/Restore.
  */
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun ControlCenterOverlay(
     visible: Boolean,
@@ -206,10 +211,21 @@ fun ControlCenterOverlay(
         enter = fadeIn(tween(200)),
         exit = fadeOut(tween(160)),
     ) {
+        val drawerScrim = remember {
+            Brush.horizontalGradient(
+                0.0f to Color(0x7806080E),
+                0.48f to Color(0xB806080E),
+                1.0f to Color(0xEB05070D),
+            )
+        }
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.28f))
+                .background(drawerScrim)
+                .focusGroup()
+                .focusProperties {
+                    exit = { FocusRequester.Cancel }
+                }
                 .onPreviewKeyEvent { ev ->
                     val native = ev.nativeKeyEvent
                     if (native.action == AndroidKeyEvent.ACTION_DOWN) {
@@ -245,11 +261,23 @@ fun ControlCenterOverlay(
                     animationSpec = tween(170),
                 ) + fadeOut(tween(140)),
             ) {
-                Column(
+                LiquidGlassPanel(
+                    shape = RoundedCornerShape(28.dp),
+                    blurredBackdrop = blurredBackdrop,
+                    rootWidthPx = rootWidthPx,
+                    rootHeightPx = rootHeightPx,
+                    darkTintAlpha = 0.84f,
+                    frostAlpha = 0.14f,
+                    borderWidth = 1.dp,
                     modifier = Modifier
-                        .padding(top = 20.dp, end = 26.dp)
-                        .width(if (page == CcPage.SETTINGS) 316.dp else 268.dp),
+                        .padding(top = 18.dp, end = 22.dp, bottom = 18.dp)
+                        .width(if (page == CcPage.SETTINGS) 372.dp else 310.dp),
                 ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                    ) {
                     // Header bar: Clock + Weather on left, Apple tab icons on right
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -792,11 +820,11 @@ fun ControlCenterOverlay(
                                     )
 
                                     LazyColumn(
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
                                         verticalArrangement = Arrangement.spacedBy(7.dp),
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .heightIn(max = 392.dp),
+                                            .heightIn(max = 356.dp),
                                     ) {
                                         item {
                                             SettingsGlassRow(
@@ -835,7 +863,7 @@ fun ControlCenterOverlay(
                                         item {
                                             SettingsGlassRow(
                                                 title = "Пульт Vidda и App Switcher",
-                                                value = if (accessibilityActive) "Активно ✓" else "Включить (ADB)",
+                                                value = if (accessibilityActive) "Вкл ✓ (выкл)" else "Выкл (включить)",
                                                 active = accessibilityActive,
                                                 blurredBackdrop = blurredBackdrop,
                                                 rootWidthPx = rootWidthPx,
@@ -1175,6 +1203,7 @@ fun ControlCenterOverlay(
                                 }
                             }
                         }
+                    }
                     }
                 }
             }

@@ -297,5 +297,6 @@ data class LauncherPrefs(
     val preferredCinemaPackage: String = "",
     val voiceDefaultsMigrated: Boolean = false,
     val onboardingCompleted: Boolean = false,
+    val remoteServiceDisabledByUser: Boolean = false,
     val showSystemNoise: Boolean = false,
 )
