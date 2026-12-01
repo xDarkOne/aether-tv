@@ -18,11 +18,15 @@
 **Aether TV** превращает китайскую прошивку проекторов Hisense Vidda (JUUI) в быстрый, минималистичный и живой интерфейс в духе **Apple tvOS**: с 4K видео-обоями Apple Aerial, полупрозрачным Liquid Glass доком, собственным голосовым ассистентом с живой орбой Siri, экранной клавиатурой с диктовкой, системным OSD громкости по HDMI-CEC и аккуратным термо-HUD (CPU, лазер, кулер).
 
 <p align="center">
-  <a href="https://github.com/xDarkOne/aether-tv/releases/download/v1.0.0/aether-tv-1.0.0-promo.mp4">
-    <img src="docs/screenshots/promo_cover.jpg" alt="Смотреть видео-презентацию Aether TV (1080p 60 FPS)" width="100%" />
+  <a href="https://youtu.be/kVCPVRdLNVY">
+    <img src="docs/screenshots/promo_cover.jpg" alt="Смотреть видео-презентацию Aether TV на YouTube (1080p 60 FPS)" width="100%" />
   </a>
   <br/>
-  <sub>Нажмите на обложку, чтобы открыть видео-презентацию в 1080p 60 FPS (<a href="https://github.com/xDarkOne/aether-tv/releases/download/v1.0.0/aether-tv-1.0.0-promo.mp4">aether-tv-1.0.0-promo.mp4</a>)</sub>
+  <sub>
+    ▶ <a href="https://youtu.be/kVCPVRdLNVY">Смотреть презентацию на YouTube (1080p 60 FPS)</a>
+    &nbsp;·&nbsp;
+    <a href="https://github.com/xDarkOne/aether-tv/releases/download/v1.0.0/aether-tv-1.0.0-promo.mp4">Скачать оригинал MP4</a>
+  </sub>
 </p>
 
 ---
