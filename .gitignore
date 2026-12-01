@@ -13,10 +13,11 @@ local.properties
 *.pem
 keystore.properties
 
-# Packaged APKs / bundles (distributed via GitHub Releases)
+# Packaged APKs / bundles / promo videos (distributed via GitHub Releases)
 *.apk
 *.aab
 *.ap_
+*.mp4
 
 # IDE files
 .idea/

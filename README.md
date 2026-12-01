@@ -18,7 +18,11 @@
 **Aether TV** превращает китайскую прошивку проекторов Hisense Vidda (JUUI) в быстрый, минималистичный и живой интерфейс в духе **Apple tvOS**: с 4K видео-обоями Apple Aerial, полупрозрачным Liquid Glass доком, собственным голосовым ассистентом с живой орбой Siri, экранной клавиатурой с диктовкой, системным OSD громкости по HDMI-CEC и аккуратным термо-HUD (CPU, лазер, кулер).
 
 <p align="center">
-  <img src="docs/screenshots/home_screen.png" alt="Главный экран Aether TV" width="100%" />
+  <a href="https://github.com/xDarkOne/aether-tv/releases/download/v1.0.0/aether-tv-1.0.0-promo.mp4">
+    <img src="docs/screenshots/promo_cover.jpg" alt="Смотреть видео-презентацию Aether TV (1080p 60 FPS)" width="100%" />
+  </a>
+  <br/>
+  <sub>Нажмите на обложку, чтобы открыть видео-презентацию в 1080p 60 FPS (<a href="https://github.com/xDarkOne/aether-tv/releases/download/v1.0.0/aether-tv-1.0.0-promo.mp4">aether-tv-1.0.0-promo.mp4</a>)</sub>
 </p>
 
 ---
@@ -189,6 +193,13 @@ echo "sdk.dir=/path/to/Android/Sdk" > local.properties
 ```
 
 Готовый APK появится в `app/build/outputs/apk/release/app-release.apk`.
+
+---
+
+## Благодарности
+
+- **[TheMightyD](https://4pda.to/forum/index.php?showuser=3250145)** — за [CecVolumeOSD_0.13.90.apk](https://4pda.to/forum/dl/post/36668015/CecVolumeOSD_0.13.90.apk) и инженерный разбор работы HDMI-CEC громкости и системных OSD на проекторах Hisense Vidda.
+- Авторам **`ViddaCecFix`**, **`VoiceKey`** и всему сообществу владельцев проекторов Hisense Vidda на **4PDA** — за исследования прошивки JUUI, тесты, идеи и вклад в экосистему.
 
 ---
 
