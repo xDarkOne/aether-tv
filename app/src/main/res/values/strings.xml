@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Aether TV</string>
+    <string name="aether_accessibility_description">Перехват кнопки Home (F12) и микрофона пульта Vidda, tvOS App Switcher по двойному Home и Пункт управления поверх приложений.</string>
+</resources>

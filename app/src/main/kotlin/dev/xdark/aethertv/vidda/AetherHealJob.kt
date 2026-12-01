@@ -1,0 +1,75 @@
+package dev.xdark.aethertv.vidda
+
+import android.app.job.JobInfo
+import android.app.job.JobParameters
+import android.app.job.JobScheduler
+import android.app.job.JobService
+import android.content.ComponentName
+import android.content.Context
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+
+/**
+ * Self-healing AccessibilityService job inspired by Lumbina's HealJob.
+ * Hisense VIDAA firmware frequently omits BOOT_COMPLETED or drops third-party
+ * accessibility services after cold boots / STR standby. This persisted periodic job
+ * checks every 15 minutes and re-enables AetherAccessibilityService over local ADB
+ * while strictly preserving all other enabled services (such as ViddaCecFix).
+ */
+class AetherHealJob : JobService() {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    override fun onStartJob(params: JobParameters): Boolean {
+        scope.launch {
+            runCatching {
+                AccessibilityHealer.ensureRunningSuspend(applicationContext)
+            }
+            jobFinished(params, false)
+        }
+        return true
+    }
+
+    override fun onStopJob(params: JobParameters): Boolean {
+        scope.cancel()
+        return true
+    }
+
+    override fun onDestroy() {
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    companion object {
+        private const val PERIODIC_JOB_ID = 4101
+        private const val ONESHOT_JOB_ID = 4102
+        private const val INTERVAL_MS = 15L * 60L * 1000L
+
+        fun schedulePeriodic(context: Context) {
+            val scheduler = context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler ?: return
+            if (scheduler.getPendingJob(PERIODIC_JOB_ID) != null) return
+            val info = JobInfo.Builder(
+                PERIODIC_JOB_ID,
+                ComponentName(context, AetherHealJob::class.java),
+            )
+                .setPeriodic(INTERVAL_MS)
+                .setPersisted(true)
+                .build()
+            runCatching { scheduler.schedule(info) }
+        }
+
+        fun scheduleCheckSoon(context: Context, delayMs: Long = 2_000L) {
+            val scheduler = context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler ?: return
+            val info = JobInfo.Builder(
+                ONESHOT_JOB_ID,
+                ComponentName(context, AetherHealJob::class.java),
+            )
+                .setMinimumLatency(delayMs)
+                .setOverrideDeadline(delayMs + 10_000L)
+                .build()
+            runCatching { scheduler.schedule(info) }
+        }
+    }
+}

@@ -1,0 +1,480 @@
+package dev.xdark.aethertv.vidda
+
+import android.content.Context
+import java.io.ByteArrayOutputStream
+import java.io.Closeable
+import java.io.DataInputStream
+import java.io.File
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.math.BigInteger
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.security.KeyFactory
+import java.security.KeyPair
+import java.security.KeyPairGenerator
+import java.security.Signature
+import java.security.interfaces.RSAPublicKey
+import java.security.spec.PKCS8EncodedKeySpec
+import java.security.spec.X509EncodedKeySpec
+import java.util.Base64
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+
+sealed interface AdbShellResult {
+    data class Ok(val output: String) : AdbShellResult
+    data object Unauthorized : AdbShellResult
+    data object Unavailable : AdbShellResult
+}
+
+/**
+ * Pure-Kotlin local ADB TCP client (127.0.0.1:5555) for reading Android TV Provider channels
+ * and running projector system utilities without requiring root.
+ */
+class LocalAdbClient(private val context: Context) {
+    private val keyDir = File(context.filesDir, "adb")
+    private val lock = Mutex()
+
+    @Volatile
+    private var cachedKey: LocalAdbKey? = null
+
+    private fun key(): LocalAdbKey = cachedKey ?: LocalAdbKey.loadOrCreate(keyDir).also { loaded ->
+        cachedKey = loaded
+        // Export non-secret public key for optional one-time host ADB authorization
+        runCatching {
+            val ext = context.getExternalFilesDir(null)
+            if (ext != null) {
+                val pubStr = String(loaded.publicKeyLine(KEY_NAME), Charsets.US_ASCII).trimEnd('\u0000')
+                File(ext, "aether_adbkey.pub").writeText(pubStr + "\n")
+            }
+        }
+    }
+
+    fun getPublicKeyString(): String = String(key().publicKeyLine(KEY_NAME), Charsets.US_ASCII).trimEnd('\u0000')
+
+    suspend fun shell(
+        command: String,
+        offerKey: Boolean = false,
+        timeoutMillis: Int = 6_000,
+    ): AdbShellResult = withContext(Dispatchers.IO) {
+        lock.withLock {
+            try {
+                val conn = LocalAdbConn.open(
+                    host = "127.0.0.1",
+                    port = 5555,
+                    key = key(),
+                    offerKey = offerKey,
+                    promptMillis = if (offerKey) 25_000 else 3_000,
+                ) ?: return@withLock AdbShellResult.Unauthorized
+
+                conn.use {
+                    AdbShellResult.Ok(it.shell(command, timeoutMillis))
+                }
+            } catch (_: IOException) {
+                AdbShellResult.Unavailable
+            } catch (_: Throwable) {
+                AdbShellResult.Unavailable
+            }
+        }
+    }
+
+    suspend fun requestAuthorization(): Boolean {
+        return shell("echo ok", offerKey = true, timeoutMillis = 4_000) is AdbShellResult.Ok
+    }
+
+    suspend fun sleepProjector(): Boolean {
+        return shell("input keyevent 223", offerKey = false, timeoutMillis = 3_000) is AdbShellResult.Ok
+    }
+
+    suspend fun rebootProjector(): Boolean {
+        return shell("svc power reboot", offerKey = false, timeoutMillis = 3_000) is AdbShellResult.Ok
+    }
+
+    suspend fun enableNotificationListener(packageName: String, serviceClassName: String): Boolean {
+        val component = "$packageName/$serviceClassName"
+        val res = shell(
+            "cmd notification allow_listener $component",
+            offerKey = false,
+            timeoutMillis = 3_000,
+        )
+        return res is AdbShellResult.Ok
+    }
+
+    suspend fun enableAccessibilityService(packageName: String, serviceClassName: String): Boolean {
+        val component = "$packageName/$serviceClassName"
+        val existing = when (val cur = shell("settings get secure enabled_accessibility_services", false, 3_000)) {
+            is AdbShellResult.Ok -> cur.output.trim().takeUnless { it == "null" || it.isBlank() }.orEmpty()
+            else -> return false
+        }
+        val parts = existing.split(':').filter { it.isNotBlank() }.toMutableList()
+        if (component !in parts) parts.add(component)
+        val joined = parts.joinToString(":")
+        shell("settings put secure accessibility_enabled 0", false, 2_000)
+        val r1 = shell("settings put secure enabled_accessibility_services '$joined'", false, 3_000)
+        val r2 = shell("settings put secure accessibility_enabled 1", false, 3_000)
+        return r1 is AdbShellResult.Ok && r2 is AdbShellResult.Ok
+    }
+
+    suspend fun forceStopPackage(packageName: String): Boolean {
+        if (!packageName.matches(Regex("[a-zA-Z0-9_\\.]+"))) return false
+        return shell("am force-stop $packageName", offerKey = false, timeoutMillis = 3_000) is AdbShellResult.Ok
+    }
+
+    suspend fun grantPermission(packageName: String, permission: String): Boolean {
+        if (!packageName.matches(Regex("[a-zA-Z0-9_\\.]+"))) return false
+        if (!permission.matches(Regex("[a-zA-Z0-9_\\.]+"))) return false
+        return shell("pm grant $packageName $permission", offerKey = false, timeoutMillis = 3_000) is AdbShellResult.Ok
+    }
+
+    suspend fun installApk(apkPath: String): Boolean {
+        if (!apkPath.matches(Regex("[a-zA-Z0-9_\\.\\-/]+"))) return false
+        val res = shell("pm install -r -g '$apkPath'", offerKey = false, timeoutMillis = 45_000)
+        return res is AdbShellResult.Ok && res.output.contains("Success", ignoreCase = true)
+    }
+
+    suspend fun getCurrentIme(): String? {
+        val res = shell("settings get secure default_input_method", offerKey = false, timeoutMillis = 2_500)
+        return (res as? AdbShellResult.Ok)?.output?.trim()?.takeIf { it.isNotBlank() && it != "null" }
+    }
+
+    suspend fun enableAndSetIme(imeId: String): Boolean {
+        if (!imeId.matches(Regex("[a-zA-Z0-9_\\./$]+"))) return false
+        val r1 = shell("ime enable $imeId", offerKey = false, timeoutMillis = 3_000)
+        val r2 = shell("ime set $imeId", offerKey = false, timeoutMillis = 3_000)
+        return r1 is AdbShellResult.Ok && r2 is AdbShellResult.Ok
+    }
+
+    suspend fun tizenTubePages(): String? = withContext(Dispatchers.IO) {
+        lock.withLock {
+            try {
+                val conn = LocalAdbConn.open("127.0.0.1", 5555, key(), offerKey = false, promptMillis = 2_000)
+                    ?: return@withLock null
+                conn.use { it.tizenTubePages() }
+            } catch (_: Throwable) {
+                null
+            }
+        }
+    }
+
+    /**
+     * Opens a dedicated non-locking ADB shell stream (e.g. filtered logcat) that delivers complete lines
+     * until [isStillActive] returns false or the connection closes.
+     */
+    suspend fun streamShell(
+        command: String,
+        isStillActive: () -> Boolean,
+        onConnected: () -> Unit = {},
+        onLine: (String) -> Unit,
+    ): Boolean = withContext(Dispatchers.IO) {
+        try {
+            val conn = LocalAdbConn.open("127.0.0.1", 5555, key(), offerKey = false, promptMillis = 2_500)
+                ?: return@withContext false
+            conn.use {
+                onConnected()
+                it.streamShell(command, isStillActive, onLine)
+            }
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private companion object {
+        const val KEY_NAME = "aether@dev.xdark.aethertv"
+    }
+}
+
+private class LocalAdbConn private constructor(
+    private val socket: Socket,
+    private val input: InputStream,
+    private val output: OutputStream,
+) : Closeable {
+    private var nextLocalId = 1
+    private var maxData = AdbFrame.MAX_DATA
+
+    fun shell(command: String, timeoutMillis: Int): String {
+        socket.soTimeout = timeoutMillis
+        val localId = nextLocalId++
+        send(AdbFrame(AdbFrame.OPEN, localId, 0, "shell:$command\u0000".toByteArray()))
+        val out = ByteArrayOutputStream()
+        while (true) {
+            val msg = AdbFrame.read(input)
+            when (msg.command) {
+                AdbFrame.WRTE -> {
+                    out.write(msg.data)
+                    send(AdbFrame(AdbFrame.OKAY, localId, msg.arg0))
+                }
+                AdbFrame.CLSE -> {
+                    send(AdbFrame(AdbFrame.CLSE, localId, msg.arg0))
+                    return out.toString(Charsets.UTF_8.name())
+                }
+                AdbFrame.OKAY -> Unit
+                else -> throw IOException("unexpected adb cmd ${msg.command}")
+            }
+        }
+    }
+
+    fun streamShell(
+        command: String,
+        isStillActive: () -> Boolean,
+        onLine: (String) -> Unit,
+    ) {
+        socket.soTimeout = 1_500
+        val localId = nextLocalId++
+        var remoteId = 0
+        send(AdbFrame(AdbFrame.OPEN, localId, 0, "shell:$command\u0000".toByteArray()))
+        val lineBuf = StringBuilder(256)
+
+        while (isStillActive()) {
+            val msg = try {
+                AdbFrame.read(input)
+            } catch (_: java.net.SocketTimeoutException) {
+                continue
+            }
+            when (msg.command) {
+                AdbFrame.OKAY -> {
+                    remoteId = msg.arg0
+                }
+                AdbFrame.WRTE -> {
+                    remoteId = msg.arg0
+                    send(AdbFrame(AdbFrame.OKAY, localId, remoteId))
+                    val chunk = String(msg.data, Charsets.UTF_8)
+                    for (ch in chunk) {
+                        if (ch == '\n') {
+                            val line = lineBuf.toString().trimEnd('\r')
+                            lineBuf.setLength(0)
+                            if (line.isNotEmpty()) onLine(line)
+                        } else if (lineBuf.length < 2048) {
+                            lineBuf.append(ch)
+                        }
+                    }
+                }
+                AdbFrame.CLSE -> {
+                    send(AdbFrame(AdbFrame.CLSE, localId, msg.arg0))
+                    return
+                }
+                else -> return
+            }
+        }
+        if (remoteId != 0) {
+            runCatching { send(AdbFrame(AdbFrame.CLSE, localId, remoteId)) }
+        }
+    }
+
+    fun tizenTubePages(): String? {
+        socket.soTimeout = 1_500
+        val localId = nextLocalId++
+        val request = "GET /json/list HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n".toByteArray(Charsets.US_ASCII)
+        send(AdbFrame(AdbFrame.OPEN, localId, 0, "localabstract:content_shell_devtools_remote\u0000".toByteArray()))
+        val out = ByteArrayOutputStream()
+        var sentReq = false
+        while (true) {
+            val msg = AdbFrame.read(input)
+            when (msg.command) {
+                AdbFrame.OKAY -> {
+                    if (!sentReq) {
+                        sentReq = true
+                        send(AdbFrame(AdbFrame.WRTE, localId, msg.arg0, request))
+                    }
+                }
+                AdbFrame.WRTE -> {
+                    out.write(msg.data)
+                    send(AdbFrame(AdbFrame.OKAY, localId, msg.arg0))
+                    val raw = out.toString(Charsets.ISO_8859_1.name())
+                    val sep = raw.indexOf("\r\n\r\n")
+                    if (sep >= 0) {
+                        val cl = raw.substring(0, sep).lineSequence()
+                            .firstOrNull { it.startsWith("Content-Length:", ignoreCase = true) }
+                            ?.substringAfter(':')?.trim()?.toIntOrNull()
+                        if (cl != null && out.size() - sep - 4 >= cl) {
+                            send(AdbFrame(AdbFrame.CLSE, localId, msg.arg0))
+                            return out.toString(Charsets.UTF_8.name()).substringAfter("\r\n\r\n")
+                        }
+                    }
+                }
+                AdbFrame.CLSE -> {
+                    send(AdbFrame(AdbFrame.CLSE, localId, msg.arg0))
+                    val full = out.toString(Charsets.UTF_8.name())
+                    return full.takeIf { it.startsWith("HTTP/1.0 200 ") || it.startsWith("HTTP/1.1 200 ") }
+                        ?.substringAfter("\r\n\r\n")
+                }
+                else -> return null
+            }
+        }
+    }
+
+    private fun handshake(key: LocalAdbKey, offerKey: Boolean, promptMillis: Int): Boolean {
+        send(
+            AdbFrame(
+                AdbFrame.CNXN,
+                AdbFrame.VERSION,
+                AdbFrame.MAX_DATA,
+                "host::features=shell_v2,cmd\u0000".toByteArray(),
+            ),
+        )
+        var signed = false
+        var offered = false
+        while (true) {
+            val msg = try {
+                AdbFrame.read(input)
+            } catch (e: IOException) {
+                if (offered) return false else throw e
+            }
+            when {
+                msg.command == AdbFrame.CNXN -> {
+                    if (msg.arg1 in 1 until AdbFrame.MAX_DATA) maxData = msg.arg1
+                    return true
+                }
+                msg.command != AdbFrame.AUTH || msg.arg0 != AdbFrame.AUTH_TOKEN -> Unit
+                !signed -> {
+                    signed = true
+                    send(AdbFrame(AdbFrame.AUTH, AdbFrame.AUTH_SIGNATURE, 0, key.sign(msg.data)))
+                }
+                !offerKey || offered -> return false
+                else -> {
+                    offered = true
+                    socket.soTimeout = promptMillis
+                    send(AdbFrame(AdbFrame.AUTH, AdbFrame.AUTH_RSA_PUBLIC_KEY, 0, key.publicKeyLine("aether@dev.xdark.aethertv")))
+                }
+            }
+        }
+    }
+
+    private fun send(frame: AdbFrame) {
+        output.write(frame.encode())
+        output.flush()
+    }
+
+    override fun close() {
+        runCatching { socket.close() }
+    }
+
+    companion object {
+        fun open(
+            host: String,
+            port: Int,
+            key: LocalAdbKey,
+            offerKey: Boolean,
+            promptMillis: Int,
+        ): LocalAdbConn? {
+            val socket = Socket()
+            try {
+                socket.connect(InetSocketAddress(host, port), 1_500)
+                socket.soTimeout = 4_000
+                val conn = LocalAdbConn(socket, socket.getInputStream(), socket.getOutputStream())
+                if (conn.handshake(key, offerKey, promptMillis)) return conn
+            } catch (e: IOException) {
+                runCatching { socket.close() }
+                throw e
+            }
+            runCatching { socket.close() }
+            return null
+        }
+    }
+}
+
+private class AdbFrame(
+    val command: Int,
+    val arg0: Int,
+    val arg1: Int,
+    val data: ByteArray = ByteArray(0),
+) {
+    fun encode(): ByteArray = ByteBuffer.allocate(24 + data.size)
+        .order(ByteOrder.LITTLE_ENDIAN)
+        .putInt(command)
+        .putInt(arg0)
+        .putInt(arg1)
+        .putInt(data.size)
+        .putInt(data.sumOf { it.toInt() and 0xff })
+        .putInt(command.inv())
+        .put(data)
+        .array()
+
+    companion object {
+        const val CNXN = 0x4e584e43
+        const val AUTH = 0x48545541
+        const val OPEN = 0x4e45504f
+        const val OKAY = 0x59414b4f
+        const val CLSE = 0x45534c43
+        const val WRTE = 0x45545257
+        const val VERSION = 0x01000001
+        const val MAX_DATA = 1024 * 1024
+        const val AUTH_TOKEN = 1
+        const val AUTH_SIGNATURE = 2
+        const val AUTH_RSA_PUBLIC_KEY = 3
+
+        fun read(input: InputStream): AdbFrame {
+            val stream = DataInputStream(input)
+            val header = ByteArray(24).also(stream::readFully)
+            val buf = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
+            val cmd = buf.int
+            val a0 = buf.int
+            val a1 = buf.int
+            val len = buf.int
+            buf.int // checksum
+            if (buf.int != cmd.inv() || len !in 0..(1024 * 1024)) throw IOException("Invalid ADB frame")
+            val payload = ByteArray(len).also(stream::readFully)
+            return AdbFrame(cmd, a0, a1, payload)
+        }
+    }
+}
+
+private class LocalAdbKey(private val pair: KeyPair) {
+    fun sign(token: ByteArray): ByteArray = Signature.getInstance("NONEwithRSA").run {
+        initSign(pair.private)
+        update(SHA1_DIGEST_INFO)
+        update(token)
+        sign()
+    }
+
+    fun publicKeyLine(name: String): ByteArray {
+        val encoded = Base64.getEncoder().encodeToString(androidPublicKey(pair.public as RSAPublicKey))
+        return "$encoded $name\u0000".toByteArray(Charsets.US_ASCII)
+    }
+
+    companion object {
+        private const val KEY_BITS = 2048
+        private const val WORDS = KEY_BITS / Int.SIZE_BITS
+        private val SHA1_DIGEST_INFO = byteArrayOf(
+            0x30, 0x21, 0x30, 0x09, 0x06, 0x05, 0x2b, 0x0e, 0x03, 0x02, 0x1a, 0x05, 0x00, 0x04, 0x14,
+        )
+
+        fun loadOrCreate(dir: File): LocalAdbKey {
+            val privFile = File(dir, "adbkey")
+            val pubFile = File(dir, "adbkey.x509")
+            if (privFile.isFile && pubFile.isFile) {
+                val loaded = runCatching {
+                    val factory = KeyFactory.getInstance("RSA")
+                    KeyPair(
+                        factory.generatePublic(X509EncodedKeySpec(pubFile.readBytes())),
+                        factory.generatePrivate(PKCS8EncodedKeySpec(privFile.readBytes())),
+                    )
+                }.getOrNull()
+                if (loaded != null) return LocalAdbKey(loaded)
+            }
+            dir.mkdirs()
+            val generated = KeyPairGenerator.getInstance("RSA").apply { initialize(KEY_BITS) }.generateKeyPair()
+            pubFile.writeBytes(generated.public.encoded)
+            privFile.writeBytes(generated.private.encoded)
+            return LocalAdbKey(generated)
+        }
+
+        private fun androidPublicKey(key: RSAPublicKey): ByteArray {
+            val n = key.modulus
+            val r32 = BigInteger.ONE.shiftLeft(Int.SIZE_BITS)
+            val n0inv = r32.subtract(n.mod(r32).modInverse(r32)).toInt()
+            val rr = BigInteger.ONE.shiftLeft(KEY_BITS * 2).mod(n)
+            val buf = ByteBuffer.allocate((3 + WORDS * 2) * Int.SIZE_BYTES).order(ByteOrder.LITTLE_ENDIAN)
+            buf.putInt(WORDS).putInt(n0inv)
+            repeat(WORDS) { i -> buf.putInt(n.shiftRight(i * Int.SIZE_BITS).toInt()) }
+            repeat(WORDS) { i -> buf.putInt(rr.shiftRight(i * Int.SIZE_BITS).toInt()) }
+            buf.putInt(key.publicExponent.toInt())
+            return buf.array()
+        }
+    }
+}

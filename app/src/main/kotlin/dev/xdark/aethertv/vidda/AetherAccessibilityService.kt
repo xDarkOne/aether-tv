@@ -1,0 +1,791 @@
+package dev.xdark.aethertv.vidda
+
+import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.view.KeyEvent
+import android.view.accessibility.AccessibilityEvent
+import androidx.core.content.ContextCompat
+import dev.xdark.aethertv.MainActivity
+import dev.xdark.aethertv.model.CustomButtonBinding
+import dev.xdark.aethertv.model.RemoteAction
+import dev.xdark.aethertv.model.ThermalHudPosition
+import dev.xdark.aethertv.voice.AppSearchTypers
+import dev.xdark.aethertv.voice.VoiceOverlayActivity
+import java.io.File
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+
+/**
+ * Isolated (:remote process) Hisense Vidda C2 Ultra Remote, Sleep, Overlay & OSD Service:
+ * - Runs in its own process (:remote) so UI crashes or heavy 4K rendering never drop the Home button.
+ * - Self-healed by AetherHealJob (15 min persisted JobScheduler) while preserving ViddaCecFix.
+ * - Configurable remote button remapping (Home x2/hold, Mic short/hold, Menu hold, Custom button).
+ * - System-wide Sleep Timer & Idle Auto-Sleep with 60s Liquid Glass warning card (STR-safe).
+ * - Conflict-free CEC Volume OSD (exact +/-1 step, gentle post-settle OP 0x71 verification).
+ * - Optional CPU / Laser / Fan Thermal HUD over all apps.
+ */
+class AetherAccessibilityService : AccessibilityService() {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val handler = Handler(Looper.getMainLooper())
+
+    private lateinit var recentTracker: RecentAppsTracker
+    private lateinit var localAdb: LocalAdbClient
+    private lateinit var inputController: HisenseInputController
+    private lateinit var volumeController: HisenseVolumeController
+    private lateinit var switcherOverlay: TvOsAppSwitcherOverlay
+    private lateinit var controlCenterOverlay: GlobalControlCenterOverlay
+    private lateinit var systemOsdOverlay: ViddaSystemOsdOverlay
+    private lateinit var cecThermalMonitor: ViddaCecThermalMonitor
+    private lateinit var sleepWatcher: ViddaSleepWatcher
+    private lateinit var searchTypers: AppSearchTypers
+    private lateinit var nowPlayingMonitor: NowPlayingMonitor
+
+    @Volatile
+    private var keyFilterEnabled = true
+    @Volatile
+    private var cecVolumeOsdEnabled = true
+    @Volatile
+    private var thermalHudEnabled = false
+    @Volatile
+    private var thermalHudPositionId = ThermalHudPosition.TOP_CENTER.id
+    @Volatile
+    private var voiceListeningActive = false
+    @Volatile
+    private var voiceListeningUpdatedAt = 0L
+    @Volatile
+    private var homeDoubleAction = RemoteAction.APP_SWITCHER
+    @Volatile
+    private var homeLongAction = RemoteAction.CONTROL_CENTER
+    @Volatile
+    private var micShortAction = RemoteAction.VOICE_COMMAND
+    @Volatile
+    private var micLongAction = RemoteAction.VOICE_IN_APP
+    @Volatile
+    private var menuLongAction = RemoteAction.CONTROL_CENTER
+    @Volatile
+    private var menuOnlyInLauncher = true
+    @Volatile
+    private var customBinding: CustomButtonBinding? = null
+    @Volatile
+    private var capturingKey = false
+
+    // Home gesture state machine
+    private var homeDown = false
+    private var homeLongFired = false
+    private var ignoreNextHomeUp = false
+    private var overlaySawHomeDown = false
+    private var pendingSingleHome: Runnable? = null
+    private var lastHomeUpAt = 0L
+
+    // Mic & Menu long-press state machines
+    private var micDown = false
+    private var micLongFired = false
+    private var menuDown = false
+    private var menuLongFired = false
+
+    // Power-on stock launcher suppression window
+    private var screenWentOff = false
+    private var suppressStockUntil = 0L
+
+    private val homeLongRunnable = Runnable {
+        if (homeDown) {
+            homeLongFired = true
+            ignoreNextHomeUp = true
+            pendingSingleHome?.let { handler.removeCallbacks(it) }
+            pendingSingleHome = null
+            executeRemoteAction(homeLongAction)
+        }
+    }
+
+    private val micLongRunnable = Runnable {
+        if (micDown) {
+            micLongFired = true
+            executeRemoteAction(micLongAction)
+        }
+    }
+
+    private val menuLongRunnable = Runnable {
+        if (menuDown) {
+            menuLongFired = true
+            executeRemoteAction(menuLongAction)
+        }
+    }
+
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            when (intent.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    screenWentOff = true
+                    switcherOverlay.hide()
+                    controlCenterOverlay.hide()
+                    if (::systemOsdOverlay.isInitialized) systemOsdOverlay.hideAll()
+                    if (::cecThermalMonitor.isInitialized) cecThermalMonitor.onScreenOff()
+                    if (::sleepWatcher.isInitialized) sleepWatcher.onScreenOff()
+                }
+                Intent.ACTION_SCREEN_ON -> {
+                    if (::cecThermalMonitor.isInitialized) cecThermalMonitor.onScreenOn()
+                    if (::sleepWatcher.isInitialized) sleepWatcher.onScreenOn()
+                    if (::systemOsdOverlay.isInitialized) {
+                        systemOsdOverlay.updateThermalHud(thermalHudEnabled, ViddaTelemetryHub.state.value, thermalHudPositionId)
+                    }
+                    if (screenWentOff) {
+                        screenWentOff = false
+                        if (isOpenOnPowerOnEnabled()) {
+                            suppressStockUntil = SystemClock.elapsedRealtime() + 10_000L
+                            openAetherHome(openSearch = false)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private val bridgeReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            when (intent.action) {
+                RemoteBridge.ACTION_RELOAD_PREFS -> reloadAllPreferences()
+                RemoteBridge.ACTION_OPEN_APP_SWITCHER -> openAppSwitcher()
+                RemoteBridge.ACTION_SET_SLEEP_TIMER -> {
+                    val endsAt = intent.getLongExtra(RemoteBridge.EXTRA_SLEEP_ENDS_AT_MS, 0L)
+                    if (::sleepWatcher.isInitialized) {
+                        sleepWatcher.setSleepTimerEndsAt(endsAt)
+                    }
+                }
+                RemoteBridge.ACTION_PING_REMOTE -> pushRemoteStateToUi()
+                RemoteBridge.ACTION_START_KEY_CAPTURE -> capturingKey = true
+                RemoteBridge.ACTION_STOP_KEY_CAPTURE -> capturingKey = false
+                RemoteBridge.ACTION_VOICE_RUN_TYPER -> {
+                    val kind = intent.getStringExtra(RemoteBridge.EXTRA_TYPER_KIND).orEmpty()
+                    val query = intent.getStringExtra(RemoteBridge.EXTRA_TYPER_QUERY).orEmpty()
+                    val submit = intent.getBooleanExtra(RemoteBridge.EXTRA_TYPER_SUBMIT, true)
+                    if (::searchTypers.isInitialized && kind.isNotBlank() && query.isNotBlank()) {
+                        searchTypers.run(kind, query, submit)
+                    }
+                }
+                RemoteBridge.ACTION_VOICE_SYSTEM_CMD -> {
+                    val cmd = intent.getStringExtra(RemoteBridge.EXTRA_VOICE_CMD).orEmpty()
+                    val argInt = intent.getIntExtra(RemoteBridge.EXTRA_VOICE_ARG_INT, 0)
+                    handleVoiceSystemCommand(cmd, argInt)
+                }
+                RemoteBridge.ACTION_VOICE_LISTENING_STATE -> {
+                    voiceListeningActive = intent.getBooleanExtra(RemoteBridge.EXTRA_VOICE_LISTENING, false)
+                    voiceListeningUpdatedAt = SystemClock.elapsedRealtime()
+                }
+            }
+        }
+    }
+
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        instance = this
+        isRunning = true
+
+        recentTracker = RecentAppsTracker(this)
+        localAdb = LocalAdbClient(this)
+        inputController = HisenseInputController(this)
+        volumeController = HisenseVolumeController(this)
+
+        switcherOverlay = TvOsAppSwitcherOverlay(
+            context = this,
+            onSwitchTo = { pkg -> launchPackage(pkg) },
+            onCloseApp = { pkg ->
+                recentTracker.forget(pkg)
+                scope.launch { localAdb.forceStopPackage(pkg) }
+            },
+            onOpenHome = { openAetherHome(openSearch = false) },
+        )
+
+        controlCenterOverlay = GlobalControlCenterOverlay(
+            context = this,
+            onOpenHome = { openAetherHome(openSearch = false) },
+            onOpenSwitcher = { openAppSwitcher() },
+            onSelectInput = { input -> scope.launch { inputController.openInput(input.id) } },
+            onVolumeDelta = { delta -> volumeController.stepVolume(delta) },
+            onToggleMute = { volumeController.toggleMute() },
+            onOpenProjectorSettings = { ViddaShortcuts.openProjectorSettings(this) },
+            onSleepProjector = { scope.launch { localAdb.sleepProjector() } },
+        )
+
+        systemOsdOverlay = ViddaSystemOsdOverlay(this)
+        searchTypers = AppSearchTypers(this)
+        nowPlayingMonitor = NowPlayingMonitor(this)
+
+        sleepWatcher = ViddaSleepWatcher(
+            context = this,
+            scope = scope,
+            onStateChanged = { pushRemoteStateToUi() },
+            onTriggerSleep = { scope.launch { localAdb.sleepProjector() } },
+        )
+
+        cecThermalMonitor = ViddaCecThermalMonitor(
+            localAdb = localAdb,
+            scope = scope,
+            onCecAudioStatus = { volume, muted, isPostSettleSync ->
+                if (cecVolumeOsdEnabled) {
+                    systemOsdOverlay.showCecVolume(
+                        volume = volume,
+                        muted = muted,
+                        onlyIfVisibleOrDifferent = isPostSettleSync,
+                    )
+                }
+            },
+            onArcVolumeStep = { isUp ->
+                if (cecVolumeOsdEnabled) {
+                    systemOsdOverlay.onArcVolumeStep(if (isUp) +1 else -1)
+                }
+            },
+        )
+
+        scope.launch {
+            ViddaTelemetryHub.state.collect { telemetry ->
+                systemOsdOverlay.updateThermalHud(thermalHudEnabled, telemetry, thermalHudPositionId)
+                pushRemoteStateToUi()
+            }
+        }
+
+        reloadAllPreferences()
+        AetherHealJob.schedulePeriodic(this)
+
+        val screenFilter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+        }
+        ContextCompat.registerReceiver(this, screenReceiver, screenFilter, ContextCompat.RECEIVER_NOT_EXPORTED)
+
+        val bridgeFilter = IntentFilter().apply {
+            addAction(RemoteBridge.ACTION_RELOAD_PREFS)
+            addAction(RemoteBridge.ACTION_OPEN_APP_SWITCHER)
+            addAction(RemoteBridge.ACTION_SET_SLEEP_TIMER)
+            addAction(RemoteBridge.ACTION_PING_REMOTE)
+            addAction(RemoteBridge.ACTION_START_KEY_CAPTURE)
+            addAction(RemoteBridge.ACTION_STOP_KEY_CAPTURE)
+            addAction(RemoteBridge.ACTION_VOICE_RUN_TYPER)
+            addAction(RemoteBridge.ACTION_VOICE_SYSTEM_CMD)
+            addAction(RemoteBridge.ACTION_VOICE_LISTENING_STATE)
+        }
+        ContextCompat.registerReceiver(this, bridgeReceiver, bridgeFilter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        pushRemoteStateToUi()
+    }
+
+    override fun onDestroy() {
+        isRunning = false
+        if (instance === this) instance = null
+        handler.removeCallbacksAndMessages(null)
+        runCatching { unregisterReceiver(screenReceiver) }
+        runCatching { unregisterReceiver(bridgeReceiver) }
+        if (::switcherOverlay.isInitialized) switcherOverlay.hide()
+        if (::controlCenterOverlay.isInitialized) controlCenterOverlay.hide()
+        if (::systemOsdOverlay.isInitialized) systemOsdOverlay.hideAll()
+        if (::cecThermalMonitor.isInitialized) cecThermalMonitor.destroy()
+        if (::sleepWatcher.isInitialized) sleepWatcher.destroy()
+        if (::searchTypers.isInitialized) searchTypers.cancelAll()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onInterrupt() = Unit
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent) {
+        if (event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        val pkg = event.packageName?.toString().orEmpty()
+        val cls = event.className?.toString().orEmpty()
+        if (pkg.isBlank()) return
+        if (cls.startsWith("android.widget.") || cls.startsWith("android.view.")) return
+
+        recentTracker.onWindowChanged(pkg)
+
+        // CRITICAL Hisense Vidda watchdog protection (from VoiceKey):
+        // Disabling FLAG_REQUEST_FILTER_KEY_EVENTS while Android Settings / Developer Options
+        // is in foreground prevents Hisense system_server deadlocks and reboots!
+        val inSettings = pkg.contains("settings", ignoreCase = true) && pkg != packageName
+        setKeyFilterEnabled(!inSettings)
+
+        // Cover sneaky VIDAA stock launcher popups right after power-on
+        if (SystemClock.elapsedRealtime() < suppressStockUntil && isStockViddaLauncher(pkg, cls)) {
+            openAetherHome(openSearch = false)
+        }
+    }
+
+    private fun setKeyFilterEnabled(on: Boolean) {
+        if (keyFilterEnabled == on) return
+        val info = runCatching { serviceInfo }.getOrNull() ?: return
+        info.flags = if (on) {
+            info.flags or AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
+        } else {
+            info.flags and AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS.inv()
+        }
+        if (runCatching { serviceInfo = info; true }.getOrDefault(false)) {
+            keyFilterEnabled = on
+        }
+    }
+
+    override fun onKeyEvent(event: KeyEvent): Boolean {
+        // 0. Interactive custom remote button capture mode (from Settings -> Кнопки пульта)
+        if (capturingKey) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                val blocked = event.keyCode == KeyEvent.KEYCODE_DPAD_UP ||
+                    event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN ||
+                    event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT ||
+                    event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT ||
+                    event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
+                    event.keyCode == KeyEvent.KEYCODE_ENTER ||
+                    event.keyCode == KeyEvent.KEYCODE_BACK ||
+                    event.keyCode == KeyEvent.KEYCODE_VOLUME_UP ||
+                    event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN ||
+                    isHomeKey(event)
+                if (event.keyCode == KeyEvent.KEYCODE_BACK) {
+                    capturingKey = false
+                    return false
+                }
+                if (!blocked) {
+                    capturingKey = false
+                    val label = KeyEvent.keyCodeToString(event.keyCode)
+                        .removePrefix("KEYCODE_")
+                        .ifBlank { "KEY ${event.keyCode}" }
+                    RemoteBridge.broadcastKeyCaptured(this, event.keyCode, event.scanCode, label)
+                    return true
+                }
+            }
+            return false
+        }
+
+        // Notify SleepWatcher of every user remote press; consume the single press that cancels a 60s warning
+        if (event.action == KeyEvent.ACTION_DOWN && ::sleepWatcher.isInitialized) {
+            if (sleepWatcher.onRemoteActivity()) {
+                return true
+            }
+        }
+
+        // Ignore the orphaned ACTION_UP from the long-press Home that just opened Global Control Center
+        if (isHomeKey(event) && ignoreNextHomeUp) {
+            if (event.action == KeyEvent.ACTION_UP) {
+                ignoreNextHomeUp = false
+                homeDown = false
+                homeLongFired = false
+            }
+            return true
+        }
+
+        // 1. If our system overlays are open, route D-pad/OK/Back straight to them
+        if (switcherOverlay.isShowing) {
+            if (isHomeKey(event)) {
+                when (event.action) {
+                    KeyEvent.ACTION_DOWN -> if (event.repeatCount == 0) overlaySawHomeDown = true
+                    KeyEvent.ACTION_UP -> if (overlaySawHomeDown) {
+                        overlaySawHomeDown = false
+                        switcherOverlay.hide()
+                    }
+                }
+                return true
+            }
+            if (switcherOverlay.onKeyEvent(event)) return true
+        }
+        if (controlCenterOverlay.isShowing) {
+            if (isHomeKey(event)) {
+                when (event.action) {
+                    KeyEvent.ACTION_DOWN -> if (event.repeatCount == 0) overlaySawHomeDown = true
+                    KeyEvent.ACTION_UP -> if (overlaySawHomeDown) {
+                        overlaySawHomeDown = false
+                        controlCenterOverlay.hide()
+                    }
+                }
+                return true
+            }
+            if (controlCenterOverlay.onKeyEvent(event)) return true
+        }
+
+        // 2. Respect per-app key-interception exclusion list
+        val fg = recentTracker.foregroundPackage
+        if (fg != null && fg in readExcludedKeyPackages()) {
+            return false
+        }
+
+        // 3. Hisense Vidda Home button (scan 102 / KEYCODE_F12)
+        if (isHomeKey(event)) {
+            handleHomeKey(event)
+            return true
+        }
+
+        // 4. Hisense Vidda Mic button (scan 166 / vendor keycode 4381) -> configurable short & long actions
+        if (isMicKey(event)) {
+            handleMicKey(event)
+            return true
+        }
+
+        // 5. Menu button long-press (optional launcher-only scope)
+        if (event.keyCode == KeyEvent.KEYCODE_MENU && menuLongAction != RemoteAction.NONE) {
+            val inLauncher = fg == null || fg == packageName
+            if (!menuOnlyInLauncher || inLauncher) {
+                if (handleMenuLongKey(event)) return true
+            }
+        }
+
+        // 6. User-captured custom remote button
+        val custom = customBinding
+        if (custom != null && custom.actionId != RemoteAction.NONE.id && matchesCustomButton(event, custom)) {
+            val inLauncher = fg == null || fg == packageName
+            if (!custom.launcherOnly || inLauncher) {
+                if (event.action == KeyEvent.ACTION_UP) {
+                    executeRemoteAction(RemoteAction.byId(custom.actionId))
+                }
+                return true
+            }
+        }
+
+        // 7. Passive Volume OSD trigger (NEVER consumes key):
+        //    When HDMI ARC is active, hsTVsetArcVolumeControl (result=: 0) is the SINGLE source of truth
+        //    for +/-1 volume steps so we NEVER double-step (+2)! Only handle internal speakers or Mute here.
+        if (cecVolumeOsdEnabled && event.action == KeyEvent.ACTION_DOWN && ::systemOsdOverlay.isInitialized) {
+            val arcActive = ::cecThermalMonitor.isInitialized && cecThermalMonitor.isArcActive
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_VOLUME_UP -> if (!arcActive) systemOsdOverlay.onRemoteVolumeKey(+1, false)
+                KeyEvent.KEYCODE_VOLUME_DOWN -> if (!arcActive) systemOsdOverlay.onRemoteVolumeKey(-1, false)
+                KeyEvent.KEYCODE_VOLUME_MUTE -> {
+                    systemOsdOverlay.onRemoteVolumeKey(0, true)
+                    if (::cecThermalMonitor.isInitialized) cecThermalMonitor.schedulePostSettleSync()
+                }
+            }
+        }
+
+        return false
+    }
+
+    private fun handleHomeKey(event: KeyEvent) {
+        when (event.action) {
+            KeyEvent.ACTION_DOWN -> {
+                if (event.repeatCount == 0) {
+                    homeDown = true
+                    homeLongFired = false
+                    handler.removeCallbacks(homeLongRunnable)
+                    if (homeLongAction != RemoteAction.NONE) {
+                        handler.postDelayed(homeLongRunnable, LONG_PRESS_MS)
+                    }
+                }
+            }
+            KeyEvent.ACTION_UP -> {
+                handler.removeCallbacks(homeLongRunnable)
+                val wasLong = homeLongFired
+                homeDown = false
+                homeLongFired = false
+                if (wasLong) return
+
+                val now = SystemClock.uptimeMillis()
+                if (homeDoubleAction != RemoteAction.NONE && now - lastHomeUpAt <= DOUBLE_PRESS_MS) {
+                    pendingSingleHome?.let { handler.removeCallbacks(it) }
+                    pendingSingleHome = null
+                    lastHomeUpAt = 0L
+                    executeRemoteAction(homeDoubleAction)
+                } else {
+                    lastHomeUpAt = now
+                    val single = Runnable {
+                        pendingSingleHome = null
+                        openAetherHome(openSearch = false)
+                    }
+                    pendingSingleHome = single
+                    handler.postDelayed(single, if (homeDoubleAction != RemoteAction.NONE) DOUBLE_PRESS_MS else 0L)
+                }
+            }
+        }
+    }
+
+    private fun handleMicKey(event: KeyEvent) {
+        when (event.action) {
+            KeyEvent.ACTION_DOWN -> {
+                if (event.repeatCount == 0) {
+                    micDown = true
+                    micLongFired = false
+                    handler.removeCallbacks(micLongRunnable)
+                    if (micLongAction != RemoteAction.NONE) {
+                        handler.postDelayed(micLongRunnable, LONG_PRESS_MS)
+                    }
+                }
+            }
+            KeyEvent.ACTION_UP -> {
+                handler.removeCallbacks(micLongRunnable)
+                val wasLong = micLongFired
+                micDown = false
+                micLongFired = false
+                if (!wasLong) {
+                    val stillListening = voiceListeningActive &&
+                        (SystemClock.elapsedRealtime() - voiceListeningUpdatedAt) < 20_000L
+                    if (stillListening) {
+                        // Second Mic press while Siri is listening -> "I'm done talking!"
+                        RemoteBridge.sendVoiceStopListening(this)
+                    } else if (micShortAction != RemoteAction.NONE) {
+                        executeRemoteAction(micShortAction)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun handleMenuLongKey(event: KeyEvent): Boolean {
+        return when (event.action) {
+            KeyEvent.ACTION_DOWN -> {
+                if (event.repeatCount == 0) {
+                    menuDown = true
+                    menuLongFired = false
+                    handler.removeCallbacks(menuLongRunnable)
+                    handler.postDelayed(menuLongRunnable, LONG_PRESS_MS)
+                }
+                false
+            }
+            KeyEvent.ACTION_UP -> {
+                handler.removeCallbacks(menuLongRunnable)
+                val wasLong = menuLongFired
+                menuDown = false
+                menuLongFired = false
+                wasLong
+            }
+            else -> false
+        }
+    }
+
+    private fun matchesCustomButton(event: KeyEvent, binding: CustomButtonBinding): Boolean {
+        if (binding.scanCode != 0 && event.scanCode == binding.scanCode) return true
+        if (binding.keyCode != 0 && event.keyCode == binding.keyCode) return true
+        return false
+    }
+
+    private fun executeRemoteAction(action: RemoteAction) {
+        when (action) {
+            RemoteAction.NONE -> Unit
+            RemoteAction.VOICE_COMMAND -> {
+                val hasEditable = ::searchTypers.isInitialized && searchTypers.hasFocusedEditableField()
+                VoiceOverlayActivity.launch(
+                    context = this,
+                    mode = VoiceOverlayActivity.MODE_COMMAND,
+                    foregroundPkg = recentTracker.foregroundPackage,
+                    hasEditable = hasEditable,
+                )
+            }
+            RemoteAction.VOICE_IN_APP -> {
+                val hasEditable = ::searchTypers.isInitialized && searchTypers.hasFocusedEditableField()
+                VoiceOverlayActivity.launch(
+                    context = this,
+                    mode = VoiceOverlayActivity.MODE_IN_APP,
+                    foregroundPkg = recentTracker.foregroundPackage,
+                    hasEditable = hasEditable,
+                )
+            }
+            RemoteAction.CONTROL_CENTER -> openGlobalControlCenter()
+            RemoteAction.APP_SWITCHER -> openAppSwitcher()
+            RemoteAction.QUICK_SEARCH -> openAetherHome(openSearch = true)
+            RemoteAction.SLEEP_TIMER -> {
+                if (::sleepWatcher.isInitialized) {
+                    sleepWatcher.cycleSleepTimerQuick()
+                }
+            }
+            RemoteAction.SCREENSAVER -> {
+                openAetherHome(openSearch = false, startScreensaver = true)
+            }
+            RemoteAction.SLEEP_PROJECTOR -> {
+                scope.launch { localAdb.sleepProjector() }
+            }
+            RemoteAction.CLOSE_ALL_APPS -> {
+                val recents = recentTracker.list()
+                scope.launch {
+                    recents.forEach { pkg ->
+                        if (pkg != packageName) {
+                            recentTracker.forget(pkg)
+                            localAdb.forceStopPackage(pkg)
+                        }
+                    }
+                }
+            }
+            RemoteAction.MUTE -> {
+                volumeController.toggleMute()
+                if (::cecThermalMonitor.isInitialized) cecThermalMonitor.schedulePostSettleSync()
+            }
+            RemoteAction.STOCK_LAUNCHER -> {
+                launchPackage("com.jamdeo.tv.vod")
+            }
+        }
+    }
+
+    private fun handleVoiceSystemCommand(cmd: String, argInt: Int) {
+        when (cmd) {
+            "home" -> openAetherHome(openSearch = false)
+            "control_center" -> openGlobalControlCenter()
+            "app_switcher" -> openAppSwitcher()
+            "screensaver" -> openAetherHome(openSearch = false, startScreensaver = true)
+            "sleep_projector" -> scope.launch { localAdb.sleepProjector() }
+            "mute" -> {
+                volumeController.toggleMute()
+                if (::cecThermalMonitor.isInitialized) cecThermalMonitor.schedulePostSettleSync()
+            }
+            "volume_step" -> {
+                val steps = argInt.coerceIn(-8, 8)
+                val dir = if (steps >= 0) +1 else -1
+                repeat(kotlin.math.abs(steps)) { volumeController.stepVolume(dir) }
+                if (::cecThermalMonitor.isInitialized) cecThermalMonitor.schedulePostSettleSync()
+            }
+            "play_pause" -> {
+                if (::nowPlayingMonitor.isInitialized) nowPlayingMonitor.playPause()
+            }
+            "skip_next" -> {
+                if (::nowPlayingMonitor.isInitialized) nowPlayingMonitor.skipNext()
+            }
+            "sleep_timer" -> {
+                if (::sleepWatcher.isInitialized) {
+                    val endsAt = if (argInt <= 0) 0L else System.currentTimeMillis() + argInt * 60_000L
+                    sleepWatcher.setSleepTimerEndsAt(endsAt)
+                }
+            }
+        }
+    }
+
+    fun openAppSwitcher() {
+        controlCenterOverlay.hide()
+        val recents = recentTracker.list()
+        val front = recentTracker.foregroundPackage
+        val initialIdx = if (recents.size > 1 && recents.firstOrNull() == front) 1 else 0
+        switcherOverlay.show(recents, initialIdx)
+    }
+
+    fun openGlobalControlCenter() {
+        switcherOverlay.hide()
+        scope.launch {
+            val inputs = withContext(Dispatchers.IO) {
+                runCatching { inputController.listInputs() }.getOrDefault(emptyList())
+            }
+            controlCenterOverlay.show(inputs)
+        }
+    }
+
+    private fun openAetherHome(openSearch: Boolean, startScreensaver: Boolean = false) {
+        val intent = Intent(this, MainActivity::class.java).apply {
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP,
+            )
+            if (openSearch) putExtra(EXTRA_OPEN_SEARCH, true)
+            if (startScreensaver) putExtra(EXTRA_START_SCREENSAVER, true)
+            if (!openSearch && !startScreensaver) putExtra(EXTRA_RETURN_HOME, true)
+        }
+        runCatching { startActivity(intent) }
+    }
+
+    private fun launchPackage(packageName: String) {
+        val pm = packageManager
+        val intent = pm.getLeanbackLaunchIntentForPackage(packageName)
+            ?: pm.getLaunchIntentForPackage(packageName)
+            ?: return
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { startActivity(intent) }
+    }
+
+    private fun isHomeKey(event: KeyEvent): Boolean =
+        event.scanCode == SCAN_HOME || event.keyCode == KeyEvent.KEYCODE_F12
+
+    private fun isMicKey(event: KeyEvent): Boolean =
+        event.scanCode == SCAN_MIC || event.keyCode == KEYCODE_HISENSE_VOICE
+
+    private fun isStockViddaLauncher(pkg: String, cls: String): Boolean = when (pkg) {
+        "com.jamdeo.tv.vod", "com.oversea.aslauncher" -> true
+        "com.keylab.speech.view.vidaa", "com.hisense.widget.pro" ->
+            cls == "com.ju.secondscreen.HomeActivity"
+        else -> false
+    }
+
+    private fun pushRemoteStateToUi() {
+        val endsAt = if (::sleepWatcher.isInitialized) sleepWatcher.sleepEndsAtMs else 0L
+        RemoteBridge.broadcastRemoteState(this, ViddaTelemetryHub.state.value, endsAt)
+    }
+
+    fun reloadAllPreferences() {
+        val json = readPrefsJson()
+        cecVolumeOsdEnabled = json?.optBoolean("cecVolumeOsdEnabled", true) ?: true
+        thermalHudEnabled = json?.optBoolean("thermalHudEnabled", false) ?: false
+        thermalHudPositionId = json?.optString("thermalHudPositionId", ThermalHudPosition.TOP_CENTER.id)
+            ?.takeIf { it.isNotBlank() }
+            ?: ThermalHudPosition.TOP_CENTER.id
+        val autoSleepMin = json?.optInt("autoSleepMinutes", 0) ?: 0
+
+        homeDoubleAction = RemoteAction.byId(json?.optString("homeDoubleActionId", RemoteAction.APP_SWITCHER.id) ?: RemoteAction.APP_SWITCHER.id)
+        homeLongAction = RemoteAction.byId(json?.optString("homeLongActionId", RemoteAction.CONTROL_CENTER.id) ?: RemoteAction.CONTROL_CENTER.id)
+        micShortAction = RemoteAction.byId(json?.optString("micShortActionId", RemoteAction.VOICE_COMMAND.id) ?: RemoteAction.VOICE_COMMAND.id)
+        micLongAction = RemoteAction.byId(json?.optString("micLongActionId", RemoteAction.VOICE_IN_APP.id) ?: RemoteAction.VOICE_IN_APP.id)
+        menuLongAction = RemoteAction.byId(json?.optString("menuLongActionId", RemoteAction.CONTROL_CENTER.id) ?: RemoteAction.CONTROL_CENTER.id)
+        menuOnlyInLauncher = json?.optBoolean("menuOnlyInLauncher", true) ?: true
+
+        customBinding = json?.optJSONObject("customButton")?.let { obj ->
+            val kc = obj.optInt("keyCode", 0)
+            val sc = obj.optInt("scanCode", 0)
+            if (kc == 0 && sc == 0) {
+                null
+            } else {
+                CustomButtonBinding(
+                    keyCode = kc,
+                    scanCode = sc,
+                    label = obj.optString("label", ""),
+                    actionId = obj.optString("actionId", RemoteAction.NONE.id),
+                    launcherOnly = obj.optBoolean("launcherOnly", false),
+                )
+            }
+        }
+
+        if (::cecThermalMonitor.isInitialized) {
+            cecThermalMonitor.configure(cecVolumeOsdEnabled, thermalHudEnabled)
+        }
+        if (::sleepWatcher.isInitialized) {
+            sleepWatcher.configureAutoSleep(autoSleepMin)
+        }
+        if (::systemOsdOverlay.isInitialized) {
+            systemOsdOverlay.updateThermalHud(thermalHudEnabled, ViddaTelemetryHub.state.value, thermalHudPositionId)
+        }
+        pushRemoteStateToUi()
+    }
+
+    private fun readPrefsJson(): JSONObject? = runCatching {
+        val f = File(filesDir, "aether_prefs.json")
+        if (f.isFile) JSONObject(f.readText()) else null
+    }.getOrNull()
+
+    private fun isOpenOnPowerOnEnabled(): Boolean =
+        readPrefsJson()?.optBoolean("openOnPowerOn", true) ?: true
+
+    private fun readExcludedKeyPackages(): Set<String> {
+        val arr = readPrefsJson()?.optJSONArray("excludedKeyPackages") ?: return emptySet()
+        return buildSet {
+            for (i in 0 until arr.length()) {
+                val s = arr.optString(i)
+                if (s.isNotBlank()) add(s)
+            }
+        }
+    }
+
+    companion object {
+        const val EXTRA_OPEN_SEARCH = "aether_open_search"
+        const val EXTRA_SEARCH_QUERY = "aether_search_query"
+        const val EXTRA_START_SCREENSAVER = "aether_start_screensaver"
+        const val EXTRA_RETURN_HOME = "aether_return_home"
+        private const val SCAN_HOME = 102
+        private const val SCAN_MIC = 166
+        private const val KEYCODE_HISENSE_VOICE = 4381
+        private const val DOUBLE_PRESS_MS = 320L
+        private const val LONG_PRESS_MS = 480L
+
+        @Volatile
+        var isRunning: Boolean = false
+            private set
+
+        @Volatile
+        var instance: AetherAccessibilityService? = null
+            private set
+    }
+}

@@ -1,0 +1,612 @@
+package dev.xdark.aethertv.voice
+
+import android.app.Activity
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.View
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.core.content.ContextCompat
+import dev.xdark.aethertv.model.VoiceEngineMode
+import dev.xdark.aethertv.vidda.RemoteBridge
+
+/**
+ * Translucent Apple tvOS 27 Liquid Glass voice overlay with 1:1 animated [SiriOrbView].
+ *
+ * Executes target search intents AFTER [finish] so `FLAG_ACTIVITY_SINGLE_TOP` delivers
+ * `onNewIntent` reliably to running apps (TizenTube Cobalt, LAMPA, VK Video, Kinopoisk, Futuba).
+ */
+class VoiceOverlayActivity : Activity(), RecognitionListener {
+
+    private val handler = Handler(Looper.getMainLooper())
+    private var mode: String = MODE_COMMAND
+    private var foregroundPkg: String? = null
+    private var hasFocusedEditable: Boolean = false
+
+    private var onlineRecognizer: SpeechRecognizer? = null
+    private var offlineEngine: OfflineSpeechEngine? = null
+    private var usingOffline = false
+    private var alreadyFellBackToOffline = false
+    private var finished = false
+    private var lastPartial = ""
+
+    private lateinit var siriOrb: SiriOrbView
+    private lateinit var titleText: TextView
+    private lateinit var subtitleText: TextView
+    private lateinit var engineBadge: TextView
+
+    private val stopListeningReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == RemoteBridge.ACTION_VOICE_STOP_LISTENING) {
+                stopEarly()
+            }
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        mode = intent.getStringExtra(EXTRA_MODE) ?: MODE_COMMAND
+        foregroundPkg = intent.getStringExtra(EXTRA_FOREGROUND_PKG)
+        hasFocusedEditable = intent.getBooleanExtra(EXTRA_HAS_EDITABLE, false)
+
+        setContentView(buildGlassUi())
+
+        ContextCompat.registerReceiver(
+            this,
+            stopListeningReceiver,
+            IntentFilter(RemoteBridge.ACTION_VOICE_STOP_LISTENING),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+
+        // Direct test / automation shortcut: `--es phrase "найди на ютубе трейлер дюны"`
+        val testPhrase = intent.getStringExtra(EXTRA_PHRASE)?.trim()
+        if (!testPhrase.isNullOrBlank()) {
+            engineBadge.text = "Тест команды"
+            titleText.text = "«$testPhrase»"
+            handleFinalRecognition(listOf(testPhrase))
+            return
+        }
+
+        RemoteBridge.sendVoiceListeningState(this, true)
+        startRecognition()
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        return when (keyCode) {
+            KeyEvent.KEYCODE_BACK,
+            KeyEvent.KEYCODE_ESCAPE -> {
+                finishCleanly()
+                true
+            }
+            KeyEvent.KEYCODE_DPAD_CENTER,
+            KeyEvent.KEYCODE_ENTER,
+            KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                stopEarly()
+                true
+            }
+            else -> super.onKeyDown(keyCode, event)
+        }
+    }
+
+    override fun onDestroy() {
+        RemoteBridge.sendVoiceListeningState(this, false)
+        runCatching { unregisterReceiver(stopListeningReceiver) }
+        handler.removeCallbacksAndMessages(null)
+        teardownRecognizers()
+        super.onDestroy()
+    }
+
+    private fun startRecognition() {
+        val prefs = VoiceAppRouter.readVoicePrefs(this)
+        val onlineAvailable = VoiceServiceInstaller.isReadyForOnlineRecognition(this) && isNetworkOnline()
+        val offlineAvailable = VoskModelStore.isInstalled(this)
+
+        when (prefs.engineMode) {
+            VoiceEngineMode.ONLINE -> {
+                if (onlineAvailable) {
+                    startOnline()
+                } else if (offlineAvailable) {
+                    showFallbackBanner("Google Voice недоступен → Vosk")
+                    startOffline()
+                } else {
+                    showUnavailableError()
+                }
+            }
+            VoiceEngineMode.OFFLINE -> {
+                if (offlineAvailable) {
+                    startOffline()
+                } else if (onlineAvailable) {
+                    showFallbackBanner("Модель Vosk не скачана → Google")
+                    startOnline()
+                } else {
+                    showUnavailableError()
+                }
+            }
+            VoiceEngineMode.AUTO -> {
+                when {
+                    onlineAvailable -> startOnline()
+                    offlineAvailable -> startOffline()
+                    else -> showUnavailableError()
+                }
+            }
+        }
+    }
+
+    private fun startOnline() {
+        teardownRecognizers()
+        usingOffline = false
+        siriOrb.setState(SiriOrbView.OrbState.CONNECTING)
+        engineBadge.text = "☁ Google Онлайн"
+        subtitleText.text = hintForMode()
+        titleText.text = "Слушаю…"
+
+        try {
+            val sr = SpeechRecognizer.createSpeechRecognizer(this, VoiceServiceInstaller.recognitionComponent())
+            sr.setRecognitionListener(this)
+            onlineRecognizer = sr
+
+            val recIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_WEB_SEARCH)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ru-RU")
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "ru-RU")
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
+                putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
+            }
+            sr.startListening(recIntent)
+        } catch (_: Throwable) {
+            if (!tryFallbackToOffline()) {
+                showErrorAndClose("Не удалось запустить Google Voice")
+            }
+        }
+    }
+
+    private fun startOffline() {
+        teardownRecognizers()
+        usingOffline = true
+        siriOrb.setState(SiriOrbView.OrbState.CONNECTING)
+        engineBadge.text = "⚡ Vosk Офлайн"
+        subtitleText.text = hintForMode()
+        titleText.text = "Подготовка микрофона…"
+
+        val eng = OfflineSpeechEngine(this, this)
+        offlineEngine = eng
+        eng.startListening()
+    }
+
+    private fun tryFallbackToOffline(): Boolean {
+        if (usingOffline || alreadyFellBackToOffline) return false
+        if (!VoskModelStore.isInstalled(this)) return false
+        alreadyFellBackToOffline = true
+        showFallbackBanner("Переключение на Vosk Офлайн…")
+        startOffline()
+        return true
+    }
+
+    private fun stopEarly() {
+        if (finished) return
+        if (usingOffline) {
+            offlineEngine?.stopListening()
+        } else {
+            runCatching { onlineRecognizer?.stopListening() }
+        }
+    }
+
+    private fun teardownRecognizers() {
+        runCatching {
+            onlineRecognizer?.cancel()
+            onlineRecognizer?.destroy()
+        }
+        onlineRecognizer = null
+        runCatching { offlineEngine?.cancel() }
+        offlineEngine = null
+    }
+
+    // --- RecognitionListener ---
+
+    override fun onReadyForSpeech(params: Bundle?) {
+        if (finished) return
+        titleText.text = "Говорите…"
+        siriOrb.setState(SiriOrbView.OrbState.LISTENING)
+    }
+
+    override fun onBeginningOfSpeech() {
+        if (finished) return
+        siriOrb.setState(SiriOrbView.OrbState.LISTENING)
+    }
+
+    override fun onRmsChanged(rmsdB: Float) {
+        if (finished) return
+        siriOrb.setRmsDb(rmsdB)
+    }
+
+    override fun onBufferReceived(buffer: ByteArray?) = Unit
+
+    override fun onEndOfSpeech() {
+        if (finished) return
+        siriOrb.setState(SiriOrbView.OrbState.WORKING)
+        if (lastPartial.isBlank()) {
+            titleText.text = "Обработка…"
+        }
+    }
+
+    override fun onPartialResults(partialResults: Bundle?) {
+        if (finished) return
+        val first = partialResults
+            ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+            ?.firstOrNull()
+            ?.trim()
+            .orEmpty()
+        if (first.isNotBlank()) {
+            lastPartial = first
+            titleText.text = "«$first»"
+        }
+    }
+
+    override fun onResults(results: Bundle?) {
+        if (finished) return
+        val list = results
+            ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+            .orEmpty()
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+
+        if (list.isEmpty()) {
+            if (lastPartial.isNotBlank()) {
+                handleFinalRecognition(listOf(lastPartial))
+            } else {
+                showErrorAndClose("Не расслышал — попробуйте ещё раз")
+            }
+            return
+        }
+        handleFinalRecognition(list)
+    }
+
+    override fun onError(error: Int) {
+        if (finished) return
+        if (lastPartial.isNotBlank() &&
+            (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
+        ) {
+            handleFinalRecognition(listOf(lastPartial))
+            return
+        }
+
+        val isServiceOrNetErr = error == SpeechRecognizer.ERROR_NETWORK ||
+            error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT ||
+            error == SpeechRecognizer.ERROR_SERVER ||
+            error == SpeechRecognizer.ERROR_CLIENT ||
+            error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ||
+            error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY
+
+        if (isServiceOrNetErr && tryFallbackToOffline()) {
+            return
+        }
+
+        val msg = when (error) {
+            SpeechRecognizer.ERROR_NO_MATCH -> "Речь не распознана"
+            SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Микрофон не услышал голос"
+            SpeechRecognizer.ERROR_NETWORK,
+            SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Нет сети для Google Voice (скачайте Vosk)"
+            SpeechRecognizer.ERROR_AUDIO -> "Микрофон занят или недоступен"
+            SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Нет разрешения микрофона"
+            else -> "Ошибка распознавания ($error)"
+        }
+        showErrorAndClose(msg)
+    }
+
+    override fun onEvent(eventType: Int, params: Bundle?) = Unit
+
+    // --- Result Dispatch ---
+
+    private fun handleFinalRecognition(alternatives: List<String>) {
+        if (finished) return
+        finished = true
+        RemoteBridge.sendVoiceListeningState(this, false)
+        teardownRecognizers()
+
+        val primary = alternatives.first()
+        titleText.text = "«$primary»"
+
+        when (mode) {
+            MODE_DICTATE -> {
+                siriOrb.setState(SiriOrbView.OrbState.SUCCESS)
+                subtitleText.text = "Вставлено в поле ввода"
+                val appCtx = applicationContext
+                executeAfterFinish(delayMs = 550L) {
+                    RemoteBridge.sendDictateResult(appCtx, primary, submit = false)
+                }
+            }
+            MODE_IN_APP -> {
+                val plan = VoiceAppRouter.planInForegroundApp(
+                    context = this,
+                    foregroundPackage = foregroundPkg,
+                    query = primary,
+                    hasFocusedEditableField = hasFocusedEditable,
+                )
+                executePlan(plan)
+            }
+            else -> {
+                val parsed = VoiceCommandParser.parse(this, alternatives)
+                if (parsed == null) {
+                    showErrorAndClose("Команда не распознана")
+                    return
+                }
+                if (parsed is VoiceIntent.SearchDefault &&
+                    hasFocusedEditable &&
+                    foregroundPkg != null &&
+                    foregroundPkg != packageName
+                ) {
+                    val appCtx = applicationContext
+                    siriOrb.setState(SiriOrbView.OrbState.SUCCESS)
+                    subtitleText.text = "Ввод: $primary"
+                    executeAfterFinish(delayMs = 600L) {
+                        RemoteBridge.sendVoiceRunTyper(appCtx, AppSearchTypers.KIND_FOCUSED_FIELD, primary, submit = true)
+                    }
+                    return
+                }
+                val plan = VoiceAppRouter.plan(this, parsed, foregroundPkg)
+                executePlan(plan)
+            }
+        }
+    }
+
+    private fun executePlan(plan: VoiceDispatchPlan) {
+        when (plan) {
+            is VoiceDispatchPlan.Immediate -> {
+                siriOrb.setState(SiriOrbView.OrbState.SUCCESS)
+                subtitleText.text = plan.statusLabel
+                executeAfterFinish(delayMs = 700L, action = plan.run)
+            }
+            is VoiceDispatchPlan.AsyncKinopoisk -> {
+                runKinopoiskLookup(plan.query)
+            }
+        }
+    }
+
+    private fun runKinopoiskLookup(query: String) {
+        siriOrb.setState(SiriOrbView.OrbState.WORKING)
+        subtitleText.text = "Ищу в Кинопоиске…"
+        val appCtx = applicationContext
+        Thread({
+            val match = VoiceAppRouter.findInKinopoisk(appCtx, query)
+            runOnUiThread {
+                if (isFinishing) return@runOnUiThread
+                when {
+                    match == null -> {
+                        siriOrb.setState(SiriOrbView.OrbState.ERROR)
+                        titleText.text = "В Кинопоиске нет «$query»"
+                        subtitleText.text = "Такого фильма не нашлось в каталоге"
+                        handler.postDelayed({ finishCleanly() }, 1_800L)
+                    }
+                    !match.matches -> {
+                        siriOrb.setState(SiriOrbView.OrbState.ERROR)
+                        titleText.text = "В Кинопоиске нет «$query»"
+                        subtitleText.text = "Найдено только: ${match.title}"
+                        handler.postDelayed({ finishCleanly() }, 1_900L)
+                    }
+                    else -> {
+                        siriOrb.setState(SiriOrbView.OrbState.SUCCESS)
+                        titleText.text = if (match.details.isNullOrBlank()) {
+                            match.title
+                        } else {
+                            "${match.title} · ${match.details}"
+                        }
+                        subtitleText.text = "Открываю в Кинопоиске"
+                        executeAfterFinish(delayMs = 750L) {
+                            VoiceAppRouter.tryStart(appCtx, match.intent)
+                        }
+                    }
+                }
+            }
+        }, "AetherKinopoiskSearch").start()
+    }
+
+    private fun executeAfterFinish(delayMs: Long, action: () -> Unit) {
+        handler.postDelayed({
+            finishCleanly()
+            action()
+        }, delayMs)
+    }
+
+    private fun showUnavailableError() {
+        val status = VoiceServiceInstaller.checkStatus(this)
+        val msg = when {
+            !status.installed -> "Установите Vidda Voice Service или Vosk в Настройки → Голосовой поиск"
+            !status.hasRecordAudio -> "Выдайте разрешение микрофона в Настройки → Голосовой поиск"
+            else -> "Нет сети. Скачайте офлайн-модель Vosk в Настройки → Голосовой поиск"
+        }
+        showErrorAndClose(msg, delayMs = 2_400L)
+    }
+
+    private fun showFallbackBanner(text: String) {
+        subtitleText.text = text
+    }
+
+    private fun showErrorAndClose(message: String, delayMs: Long = 1_500L) {
+        finished = true
+        RemoteBridge.sendVoiceListeningState(this, false)
+        teardownRecognizers()
+        siriOrb.setState(SiriOrbView.OrbState.ERROR)
+        titleText.text = message
+        subtitleText.text = "Назад — закрыть"
+        handler.postDelayed({ finishCleanly() }, delayMs)
+    }
+
+    private fun finishCleanly() {
+        finished = true
+        RemoteBridge.sendVoiceListeningState(this, false)
+        teardownRecognizers()
+        finish()
+        @Suppress("DEPRECATION")
+        overridePendingTransition(0, 0)
+    }
+
+    private fun hintForMode(): String = when (mode) {
+        MODE_DICTATE -> "Голосовой ввод текста · Назад — отмена"
+        MODE_IN_APP -> "Поиск в текущем приложении · Назад — отмена"
+        else -> "«Найди на ютубе…», «Рутуб…», «Кинопоиск…», «Лампа…», «VK…»"
+    }
+
+    private fun isNetworkOnline(): Boolean {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        val active = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(active) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
+    // --- Apple tvOS 27 Liquid Glass Bottom Siri Pill ---
+
+    private fun buildGlassUi(): View {
+        val root = FrameLayout(this).apply {
+            setBackgroundColor(Color.TRANSPARENT)
+            setPadding(dp(44), dp(24), dp(44), dp(36))
+            clipChildren = false
+        }
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            clipChildren = false
+            setPadding(dp(18), dp(14), dp(26), dp(14))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(30).toFloat()
+                setColor(Color.parseColor("#EA0D121F"))
+                setStroke(dp(1), Color.parseColor("#4CFFFFFF"))
+            }
+            elevation = dp(16).toFloat()
+        }
+
+        // 1:1 Apple Siri glowing fluid glass orb
+        siriOrb = SiriOrbView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(74), dp(74)).apply {
+                marginEnd = dp(16)
+            }
+        }
+
+        // Text column
+        val textCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+
+        val topRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val headerTitle = TextView(this).apply {
+            text = when (mode) {
+                MODE_DICTATE -> "Aether Голосовой ввод"
+                MODE_IN_APP -> "Aether Поиск в приложении"
+                else -> "Aether Голосовой поиск"
+            }
+            setTextColor(Color.parseColor("#B8FFFFFF"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+
+        engineBadge = TextView(this).apply {
+            text = "Подготовка…"
+            setTextColor(Color.parseColor("#FF8FD4FF"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setPadding(dp(10), dp(3), dp(10), dp(3))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(12).toFloat()
+                setColor(Color.parseColor("#2A30A0FF"))
+                setStroke(dp(1), Color.parseColor("#4430A0FF"))
+            }
+        }
+        topRow.addView(headerTitle)
+        topRow.addView(engineBadge)
+
+        titleText = TextView(this).apply {
+            text = "Слушаю…"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 21f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            maxLines = 2
+            setPadding(0, dp(5), 0, dp(3))
+        }
+
+        subtitleText = TextView(this).apply {
+            text = hintForMode()
+            setTextColor(Color.parseColor("#99FFFFFF"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            maxLines = 2
+        }
+
+        textCol.addView(topRow)
+        textCol.addView(titleText)
+        textCol.addView(subtitleText)
+
+        card.addView(siriOrb)
+        card.addView(textCol)
+
+        root.addView(
+            card,
+            FrameLayout.LayoutParams(
+                dp(690),
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL,
+            ),
+        )
+        return root
+    }
+
+    private fun dp(value: Int): Int = TypedValue.applyDimension(
+        TypedValue.COMPLEX_UNIT_DIP,
+        value.toFloat(),
+        resources.displayMetrics,
+    ).toInt()
+
+    companion object {
+        const val MODE_COMMAND = "command"
+        const val MODE_IN_APP = "in_app"
+        const val MODE_DICTATE = "dictate"
+
+        const val EXTRA_MODE = "voice_mode"
+        const val EXTRA_FOREGROUND_PKG = "foreground_pkg"
+        const val EXTRA_HAS_EDITABLE = "has_editable"
+        const val EXTRA_PHRASE = "phrase"
+
+        fun launch(
+            context: Context,
+            mode: String = MODE_COMMAND,
+            foregroundPkg: String? = null,
+            hasEditable: Boolean = false,
+        ) {
+            val intent = Intent(context, VoiceOverlayActivity::class.java).apply {
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_NO_ANIMATION or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP,
+                )
+                putExtra(EXTRA_MODE, mode)
+                if (!foregroundPkg.isNullOrBlank()) putExtra(EXTRA_FOREGROUND_PKG, foregroundPkg)
+                putExtra(EXTRA_HAS_EDITABLE, hasEditable)
+            }
+            runCatching { context.startActivity(intent) }
+        }
+    }
+}
