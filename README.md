@@ -19,11 +19,11 @@
 
 <p align="center">
   <a href="https://youtu.be/kVCPVRdLNVY">
-    <img src="docs/screenshots/promo_cover.jpg" alt="Смотреть видео-презентацию Aether TV на YouTube (1080p 60 FPS)" width="100%" />
+    <img src="docs/screenshots/promo_preview.webp" alt="Анимированное превью Aether TV — нажмите для просмотра 1080p 60 FPS со звуком на YouTube" width="100%" />
   </a>
   <br/>
   <sub>
-    ▶ <a href="https://youtu.be/kVCPVRdLNVY">Смотреть презентацию на YouTube (1080p 60 FPS)</a>
+    ▶ <a href="https://youtu.be/kVCPVRdLNVY">Смотреть полную версию со звуком на YouTube (1080p 60 FPS)</a>
     &nbsp;·&nbsp;
     <a href="https://github.com/xDarkOne/aether-tv/releases/download/v1.0.0/aether-tv-1.0.0-promo.mp4">Скачать оригинал MP4</a>
   </sub>
