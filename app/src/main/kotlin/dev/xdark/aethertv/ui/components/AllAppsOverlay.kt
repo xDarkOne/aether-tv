@@ -11,6 +11,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -38,6 +39,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
@@ -53,6 +55,7 @@ import dev.xdark.aethertv.model.LauncherApp
 import dev.xdark.aethertv.ui.theme.TvOsColors
 import dev.xdark.aethertv.ui.theme.TvOsTokens
 import dev.xdark.aethertv.ui.theme.TvOsTypography
+import kotlinx.coroutines.delay
 
 enum class AllAppsMode {
     BROWSE,
@@ -112,6 +115,7 @@ fun AllAppsOverlay(
 
     LaunchedEffect(visible, filter) {
         if (visible && rows.isNotEmpty()) {
+            delay(40L)
             runCatching { firstAppFocus.requestFocus() }
         }
     }
@@ -119,13 +123,18 @@ fun AllAppsOverlay(
     AnimatedVisibility(
         visible = visible,
         enter = fadeIn(tween(180)),
-        exit = fadeOut(tween(150)),
+        exit = fadeOut(tween(120)),
     ) {
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.62f))
+                .background(Color.Black.copy(alpha = 0.70f))
+                .focusGroup()
+                .focusProperties {
+                    canFocus = visible
+                    onExit = { cancelFocusChange() }
+                }
                 .onPreviewKeyEvent { ev ->
                     val native = ev.nativeKeyEvent
                     if (native.action == AndroidKeyEvent.ACTION_DOWN &&

@@ -254,8 +254,11 @@ class ViddaCecThermalMonitor(
                         connectedOnce = true
                         consecutiveFailures = 0
                         ViddaTelemetryHub.setStreamConnected(true)
-                        // One gentle silent sync after startup settles so we know the real soundbar digit
-                        scheduleAudioStatusPoll(delayMs = 1_500L, silent = true)
+                        // One single silent sync on initial connect ONLY if soundbar volume isn't known yet.
+                        // Never touch /dev/mik!cec during active playback or volume changes (prevents ARC audio blips).
+                        if (ViddaTelemetryHub.state.value.cecVolume == null) {
+                            scheduleAudioStatusPoll(delayMs = 2_500L, silent = true)
+                        }
                     },
                     onLine = { line -> parseLine(line) },
                 )
@@ -302,9 +305,13 @@ class ViddaCecThermalMonitor(
         if (isPress) {
             onArcVolumeStep(isUp)
         }
-        // Debounce: only send ONE 0x71 verification 1.6s AFTER the user stops pressing volume
-        // so we NEVER collide with <UserCtrlReleased> and NEVER trigger ViddaCecFix storm reset!
-        scheduleAudioStatusPoll(delayMs = POST_SETTLE_POLL_DELAY_MS, silent = false)
+        // Stay 100% passive on /dev/mik!cec while adjusting volume!
+        // Injecting raw OP 0x71 via /dev/mik!cec after volume presses can collide with Hisense TVMW
+        // and cause a brief ARC audio dropout. Only perform a single delayed bootstrap query if
+        // the soundbar's baseline volume has never been learned yet (e.g. soundbar powered on late).
+        if (ViddaTelemetryHub.state.value.cecVolume == null) {
+            scheduleAudioStatusPoll(delayMs = 3_500L, silent = false)
+        }
     }
 
     private fun parseCecLine(line: String) {

@@ -132,7 +132,9 @@ fun HomeScreen(
         lastFocusedDockIndex.coerceIn(0, (state.dockApps.size - 1).coerceAtLeast(0)),
     ) { firstDockFocus }
     var restoreFocusToTopShelf by remember { mutableStateOf(false) }
+    var returnFocusToAllAppsTile by remember { mutableStateOf(false) }
     val movingAppFocus = remember { FocusRequester() }
+    val allAppsTileFocus = remember { FocusRequester() }
     val topShelfFirstFocus = remember { FocusRequester() }
     val statusPillFocus = remember { FocusRequester() }
     var hasRequestedInitialFocus by remember { mutableStateOf(false) }
@@ -193,16 +195,45 @@ fun HomeScreen(
         }
     }
 
-    // Restore focus cleanly when modals dismiss (returns to the exact Dock app e.g. LAMPA!)
+    // Restore focus cleanly on the VERY FIRST Back press when any modal dismisses:
+    // - If opened from the Grid "Все приложения" tile -> return directly to that tile!
+    // - If returning to Dock while scrolled deep into the grid -> scroll back to item 0 first so Dock is attached!
+    // - Re-verify after modal exit animation finishes (~170ms) so AnimatedVisibility disposal can never drop focus!
     LaunchedEffect(state.hasAnyModalOpen) {
         if (!state.hasAnyModalOpen && hasRequestedInitialFocus && !state.isAnyMoving) {
-            delay(30L)
-            if (restoreFocusToTopShelf && state.activeTopShelf != null) {
-                restoreFocusToTopShelf = false
-                runCatching { topShelfFirstFocus.requestFocus() }
-            } else {
-                restoreFocusToTopShelf = false
-                runCatching { activeDockFocus.requestFocus() }
+            delay(40L)
+            val targetTile = returnFocusToAllAppsTile
+            val targetTopShelf = restoreFocusToTopShelf && state.activeTopShelf != null
+            returnFocusToAllAppsTile = false
+            restoreFocusToTopShelf = false
+
+            suspend fun focusTarget() {
+                when {
+                    targetTile -> {
+                        val ok = runCatching { allAppsTileFocus.requestFocus(); true }.getOrDefault(false)
+                        if (!ok) {
+                            listState.scrollToItem(0, 0)
+                            delay(35L)
+                            runCatching { activeDockFocus.requestFocus() }
+                        }
+                    }
+                    targetTopShelf -> {
+                        runCatching { topShelfFirstFocus.requestFocus() }
+                    }
+                    else -> {
+                        if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 80) {
+                            listState.scrollToItem(0, 0)
+                            delay(35L)
+                        }
+                        runCatching { activeDockFocus.requestFocus() }
+                    }
+                }
+            }
+
+            focusTarget()
+            delay(170L)
+            if (!state.hasAnyModalOpen && !state.isAnyMoving) {
+                focusTarget()
             }
         }
     }
@@ -325,6 +356,14 @@ fun HomeScreen(
                                 }
                                 state.isDiagnosticsOpen -> {
                                     viewModel.closeDiagnostics()
+                                    true
+                                }
+                                state.isSetupWizardOpen -> {
+                                    viewModel.finishSetupWizard()
+                                    true
+                                }
+                                state.isVoiceSettingsOpen -> {
+                                    viewModel.closeVoiceSettings()
                                     true
                                 }
                                 state.isRemoteButtonsOpen -> {
@@ -507,6 +546,7 @@ fun HomeScreen(
                             movingAppPackage = state.movingAppPackage,
                             movingFolderId = state.movingFolderId,
                             movingFocusRequester = movingAppFocus,
+                            allAppsTileFocusRequester = allAppsTileFocus,
                             blurredBackdrop = blurredBackdrop,
                             rootWidthPx = rootW,
                             rootHeightPx = rootH,
@@ -516,7 +556,10 @@ fun HomeScreen(
                             onFolderClick = { folder -> viewModel.openFolder(folder.id) },
                             onFolderLongPress = viewModel::openFolderContextMenu,
                             onFolderFocused = viewModel::onFolderFocused,
-                            onAllAppsClick = { viewModel.openAllApps(AllAppsMode.BROWSE) },
+                            onAllAppsClick = {
+                                returnFocusToAllAppsTile = true
+                                viewModel.openAllApps(AllAppsMode.BROWSE)
+                            },
                         )
                         if (rowIndex < gridRows.lastIndex) {
                             Spacer(modifier = Modifier.height(22.dp))
@@ -1504,6 +1547,7 @@ private fun AppGridRow(
     movingAppPackage: String?,
     movingFolderId: String?,
     movingFocusRequester: FocusRequester,
+    allAppsTileFocusRequester: FocusRequester,
     blurredBackdrop: ImageBitmap?,
     rootWidthPx: Float,
     rootHeightPx: Float,
@@ -1578,7 +1622,7 @@ private fun AppGridRow(
                             rootHeightPx = rootHeightPx,
                             onFocused = onFolderFocused,
                             onClick = onAllAppsClick,
-                            modifier = edgeModifier,
+                            modifier = edgeModifier.focusRequester(allAppsTileFocusRequester),
                         )
                     }
                 }

@@ -496,7 +496,6 @@ class AetherAccessibilityService : AccessibilityService() {
                 KeyEvent.KEYCODE_VOLUME_DOWN -> if (!arcActive) systemOsdOverlay.onRemoteVolumeKey(-1, false)
                 KeyEvent.KEYCODE_VOLUME_MUTE -> {
                     systemOsdOverlay.onRemoteVolumeKey(0, true)
-                    if (::cecThermalMonitor.isInitialized) cecThermalMonitor.schedulePostSettleSync()
                 }
             }
         }
@@ -649,7 +648,6 @@ class AetherAccessibilityService : AccessibilityService() {
             }
             RemoteAction.MUTE -> {
                 volumeController.toggleMute()
-                if (::cecThermalMonitor.isInitialized) cecThermalMonitor.schedulePostSettleSync()
             }
             RemoteAction.STOCK_LAUNCHER -> {
                 launchPackage("com.jamdeo.tv.vod")
@@ -666,13 +664,11 @@ class AetherAccessibilityService : AccessibilityService() {
             "sleep_projector" -> scope.launch { localAdb.sleepProjector() }
             "mute" -> {
                 volumeController.toggleMute()
-                if (::cecThermalMonitor.isInitialized) cecThermalMonitor.schedulePostSettleSync()
             }
             "volume_step" -> {
                 val steps = argInt.coerceIn(-8, 8)
                 val dir = if (steps >= 0) +1 else -1
                 repeat(kotlin.math.abs(steps)) { volumeController.stepVolume(dir) }
-                if (::cecThermalMonitor.isInitialized) cecThermalMonitor.schedulePostSettleSync()
             }
             "play_pause" -> {
                 if (::nowPlayingMonitor.isInitialized) nowPlayingMonitor.playPause()
