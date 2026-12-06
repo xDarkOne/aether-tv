@@ -14,6 +14,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 16 kHz / 16-bit mono PCM microphone reader for Hisense Vidda C2 Ultra Bluetooth remote.
@@ -33,20 +34,30 @@ class RemoteMic private constructor(
 ) : Closeable {
 
     val isHisenseSocket: Boolean get() = localSocket != null
-    @Volatile
-    private var closed = false
+    private val aborted = AtomicBoolean(false)
+    private val closed = AtomicBoolean(false)
 
     /**
      * Reads up to [buf.size] bytes of 16 kHz mono 16-bit PCM.
      * Returns number of bytes read (>= 0), or -1 on EOF / closed.
      */
     fun read(buf: ByteArray): Int {
-        if (closed) return -1
+        if (aborted.get() || closed.get()) return -1
         return if (localSocket != null && socketIn != null && socketOut != null && clientId != null) {
             readFromHisenseSocket(buf)
         } else {
             readFromAudioRecord(buf)
         }
+    }
+
+    /**
+     * Safe to call from Main thread: unblocks any in-progress [read] without blocking on socket write
+     * or racing [AudioRecord.release] against concurrent reads.
+     */
+    fun abort() {
+        if (!aborted.compareAndSet(false, true)) return
+        localSocket?.let { sock -> runCatching { sock.shutdownInput() } }
+        audioRecord?.let { rec -> runCatching { rec.stop() } }
     }
 
     private fun readFromHisenseSocket(buf: ByteArray): Int {
@@ -75,9 +86,9 @@ class RemoteMic private constructor(
     }
 
     override fun close() {
-        if (closed) return
-        closed = true
-        if (localSocket != null) {
+        aborted.set(true)
+        if (!closed.compareAndSet(false, true)) return
+        localSocket?.let { sock ->
             runCatching {
                 if (socketOut != null && clientId != null) {
                     val stop = "stop_pcmrecorder_v_0#$clientId#4".toByteArray(StandardCharsets.US_ASCII)
@@ -85,11 +96,11 @@ class RemoteMic private constructor(
                     socketOut.flush()
                 }
             }
-            runCatching { localSocket?.close() }
+            runCatching { sock.close() }
         }
-        if (audioRecord != null) {
-            runCatching { audioRecord?.stop() }
-            runCatching { audioRecord?.release() }
+        audioRecord?.let { rec ->
+            runCatching { rec.stop() }
+            runCatching { rec.release() }
         }
     }
 
@@ -169,13 +180,15 @@ class RemoteMic private constructor(
                     )
                     if (rec.state == AudioRecord.STATE_INITIALIZED) {
                         rec.startRecording()
-                        return RemoteMic(
-                            localSocket = null,
-                            socketIn = null,
-                            socketOut = null,
-                            clientId = null,
-                            audioRecord = rec,
-                        )
+                        if (rec.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                            return RemoteMic(
+                                localSocket = null,
+                                socketIn = null,
+                                socketOut = null,
+                                clientId = null,
+                                audioRecord = rec,
+                            )
+                        }
                     }
                 } catch (_: Throwable) {
                     // try next source

@@ -213,6 +213,7 @@ object VoiceAppRouter {
         intent: VoiceIntent,
         foregroundPackage: String?,
     ): VoiceDispatchPlan {
+        cancelPendingLampaRetries()
         val appCtx = context.applicationContext
         val prefs = readVoicePrefs(appCtx)
         return when (intent) {
@@ -247,6 +248,7 @@ object VoiceAppRouter {
         query: String,
         hasFocusedEditableField: Boolean,
     ): VoiceDispatchPlan {
+        cancelPendingLampaRetries()
         val appCtx = context.applicationContext
         val fg = foregroundPackage.orEmpty()
         val prefs = readVoicePrefs(appCtx)

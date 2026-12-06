@@ -53,22 +53,38 @@ class AetherKeyboardService : InputMethodService() {
     }
 
     private var waitingForDictation = false
+    private var waitingDictationSinceMs = 0L
+    private var pendingDictatedText: String? = null
+    private var pendingDictatedAtMs = 0L
+
+    private fun commitDictatedText(text: String): Boolean {
+        val ic = currentInputConnection ?: return false
+        val before = ic.getTextBeforeCursor(1, 0)?.toString().orEmpty()
+        val prefix = if (before.isNotEmpty() && !before.endsWith(' ')) " " else ""
+        ic.commitText(prefix + text, 1)
+        if (shiftOn && mode != LayoutMode.SYMBOLS) {
+            shiftOn = false
+            refreshLetterCase()
+        }
+        return true
+    }
+
     private val dictateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action != RemoteBridge.ACTION_DICTATE_RESULT) return
-            if (!waitingForDictation) return
+            val now = System.currentTimeMillis()
+            if (!waitingForDictation || now - waitingDictationSinceMs > 30_000L) {
+                waitingForDictation = false
+                return
+            }
             waitingForDictation = false
             val text = intent.getStringExtra(RemoteBridge.EXTRA_DICTATE_TEXT)?.trim().orEmpty()
             if (text.isNotEmpty()) {
-                val ic = currentInputConnection
-                if (ic != null) {
-                    val before = ic.getTextBeforeCursor(1, 0)?.toString().orEmpty()
-                    val prefix = if (before.isNotEmpty() && !before.endsWith(' ')) " " else ""
-                    ic.commitText(prefix + text, 1)
-                    if (shiftOn && mode != LayoutMode.SYMBOLS) {
-                        shiftOn = false
-                        refreshLetterCase()
-                    }
+                if (!commitDictatedText(text)) {
+                    // InputConnection is temporarily detached while VoiceOverlayActivity finishes;
+                    // buffer text and commit as soon as onStartInputView() rebinds!
+                    pendingDictatedText = text
+                    pendingDictatedAtMs = now
                 }
             }
         }
@@ -85,8 +101,16 @@ class AetherKeyboardService : InputMethodService() {
     }
 
     override fun onDestroy() {
+        okHeldOnBackspace = false
+        handler.removeCallbacksAndMessages(null)
         runCatching { unregisterReceiver(dictateReceiver) }
         super.onDestroy()
+    }
+
+    override fun onFinishInputView(finishingInput: Boolean) {
+        okHeldOnBackspace = false
+        handler.removeCallbacks(backspaceClearRunnable)
+        super.onFinishInputView(finishingInput)
     }
 
     private val handler = Handler(Looper.getMainLooper())
@@ -181,6 +205,13 @@ class AetherKeyboardService : InputMethodService() {
         if (imeActionId == EditorInfo.IME_ACTION_NONE || imeActionId == EditorInfo.IME_ACTION_UNSPECIFIED) {
             imeActionId = EditorInfo.IME_ACTION_DONE
         }
+        val pending = pendingDictatedText
+        if (pending != null) {
+            pendingDictatedText = null
+            if (System.currentTimeMillis() - pendingDictatedAtMs <= 12_000L) {
+                commitDictatedText(pending)
+            }
+        }
         val existingBefore = currentInputConnection?.getTextBeforeCursor(2, 0)?.toString().orEmpty()
         shiftOn = existingBefore.isEmpty()
         rebuildKeys(resetFocus = !restarting)
@@ -261,6 +292,7 @@ class AetherKeyboardService : InputMethodService() {
                 handler.removeCallbacks(backspaceClearRunnable)
                 true
             }
+            KeyEvent.KEYCODE_DEL,
             KeyEvent.KEYCODE_BACK -> true
             else -> super.onKeyUp(keyCode, event)
         }
@@ -271,6 +303,8 @@ class AetherKeyboardService : InputMethodService() {
 
     private fun moveFocus(dRow: Int, dCol: Int) {
         if (gridSpecs.isEmpty()) return
+        okHeldOnBackspace = false
+        handler.removeCallbacks(backspaceClearRunnable)
         val prevRow = focusedRow
         val prevCol = focusedCol
         val rowCount = gridSpecs.size
@@ -323,6 +357,8 @@ class AetherKeyboardService : InputMethodService() {
             }
             KeyAction.VoiceDictate -> {
                 waitingForDictation = true
+                waitingDictationSinceMs = System.currentTimeMillis()
+                pendingDictatedText = null
                 VoiceOverlayActivity.launch(
                     context = this,
                     mode = VoiceOverlayActivity.MODE_DICTATE,
@@ -337,7 +373,9 @@ class AetherKeyboardService : InputMethodService() {
                 if (!handled) {
                     sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER)
                 }
-                requestHideSelf(0)
+                if (imeActionId != EditorInfo.IME_ACTION_NEXT && imeActionId != EditorInfo.IME_ACTION_PREVIOUS) {
+                    requestHideSelf(0)
+                }
             }
             KeyAction.Hide -> {
                 requestHideSelf(0)
@@ -346,8 +384,14 @@ class AetherKeyboardService : InputMethodService() {
     }
 
     private fun deleteOneChar() {
-        currentInputConnection?.deleteSurroundingText(1, 0)
-        val remaining = currentInputConnection?.getTextBeforeCursor(2, 0)?.toString().orEmpty()
+        val ic = currentInputConnection ?: return
+        val selected = ic.getSelectedText(0)
+        if (!selected.isNullOrEmpty()) {
+            ic.commitText("", 1)
+        } else {
+            ic.deleteSurroundingTextInCodePoints(1, 0)
+        }
+        val remaining = ic.getTextBeforeCursor(2, 0)?.toString().orEmpty()
         if (remaining.isEmpty() && !shiftOn && mode != LayoutMode.SYMBOLS) {
             shiftOn = true
             refreshLetterCase()

@@ -30,7 +30,9 @@ class OfflineSpeechEngine(
     private val listener: RecognitionListener,
 ) {
     private val main = Handler(Looper.getMainLooper())
-    private val active = AtomicBoolean(false)
+    private val running = AtomicBoolean(false)
+    private val cancelled = AtomicBoolean(false)
+    private val delivered = AtomicBoolean(false)
     private val stopRequested = AtomicBoolean(false)
     @Volatile
     private var workerThread: Thread? = null
@@ -38,7 +40,9 @@ class OfflineSpeechEngine(
     private var currentMic: RemoteMic? = null
 
     fun startListening() {
-        if (!active.compareAndSet(false, true)) return
+        if (!running.compareAndSet(false, true)) return
+        cancelled.set(false)
+        delivered.set(false)
         stopRequested.set(false)
 
         val thread = Thread({ runSession() }, "AetherVoskWorker")
@@ -51,9 +55,10 @@ class OfflineSpeechEngine(
     }
 
     fun cancel() {
+        cancelled.set(true)
         stopRequested.set(true)
-        active.set(false)
-        runCatching { currentMic?.close() }
+        // Non-blocking abort so Main thread never blocks on LocalSocket I/O or races AudioRecord.release()
+        runCatching { currentMic?.abort() }
         workerThread?.interrupt()
     }
 
@@ -61,9 +66,14 @@ class OfflineSpeechEngine(
         val model = acquireModel(context.applicationContext)
         if (model == null) {
             postError(SpeechRecognizer.ERROR_CLIENT)
+            running.set(false)
             return
         }
-        if (!active.get()) return
+        if (cancelled.get()) {
+            releaseModelRef()
+            running.set(false)
+            return
+        }
 
         var mic: RemoteMic? = null
         var recognizer: Recognizer? = null
@@ -74,7 +84,7 @@ class OfflineSpeechEngine(
                 setMaxAlternatives(5)
             }
 
-            main.post { if (active.get()) listener.onReadyForSpeech(Bundle.EMPTY) }
+            main.post { if (!cancelled.get()) listener.onReadyForSpeech(Bundle.EMPTY) }
 
             val buf = ByteArray(RemoteMic.CHUNK_BYTES)
             val startAt = SystemClock.elapsedRealtime()
@@ -83,7 +93,7 @@ class OfflineSpeechEngine(
             var lastPartial = ""
             var lastRmsAt = 0L
 
-            while (active.get() && !stopRequested.get()) {
+            while (!cancelled.get() && !stopRequested.get()) {
                 val n = mic.read(buf)
                 if (n < 0) break
                 if (n == 0) {
@@ -100,7 +110,7 @@ class OfflineSpeechEngine(
                 val rms = computeRmsDb(buf, n)
                 if (now - lastRmsAt >= 60L) {
                     lastRmsAt = now
-                    main.post { if (active.get()) listener.onRmsChanged(rms) }
+                    main.post { if (!cancelled.get()) listener.onRmsChanged(rms) }
                 }
 
                 val isFinalChunk = recognizer.acceptWaveForm(buf, n)
@@ -108,7 +118,7 @@ class OfflineSpeechEngine(
                 if (partialText.isNotEmpty() || rms > SPEECH_RMS_THRESHOLD) {
                     if (!speechStarted) {
                         speechStarted = true
-                        main.post { if (active.get()) listener.onBeginningOfSpeech() }
+                        main.post { if (!cancelled.get()) listener.onBeginningOfSpeech() }
                     }
                     lastSpeechAt = now
                 }
@@ -118,7 +128,7 @@ class OfflineSpeechEngine(
                     val b = Bundle().apply {
                         putStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION, arrayListOf(partialText))
                     }
-                    main.post { if (active.get()) listener.onPartialResults(b) }
+                    main.post { if (!cancelled.get()) listener.onPartialResults(b) }
                 }
 
                 if (isFinalChunk && speechStarted) {
@@ -142,8 +152,8 @@ class OfflineSpeechEngine(
                 }
             }
 
-            if (!active.get()) return
-            main.post { if (active.get()) listener.onEndOfSpeech() }
+            if (cancelled.get()) return
+            main.post { if (!cancelled.get() && !delivered.get()) listener.onEndOfSpeech() }
 
             val results = extractAlternatives(recognizer.finalResult)
             if (results.isEmpty() && lastPartial.isNotBlank()) {
@@ -154,14 +164,15 @@ class OfflineSpeechEngine(
                 postError(SpeechRecognizer.ERROR_NO_MATCH)
             }
         } catch (_: Throwable) {
-            if (active.get()) {
+            if (!cancelled.get()) {
                 postError(SpeechRecognizer.ERROR_AUDIO)
             }
         } finally {
             currentMic = null
             runCatching { mic?.close() }
             runCatching { recognizer?.close() }
-            active.set(false)
+            releaseModelRef()
+            running.set(false)
             scheduleModelUnload()
         }
     }
@@ -171,7 +182,7 @@ class OfflineSpeechEngine(
             putStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION, list)
         }
         main.post {
-            if (active.getAndSet(false)) {
+            if (!cancelled.get() && delivered.compareAndSet(false, true)) {
                 listener.onResults(bundle)
             }
         }
@@ -179,7 +190,7 @@ class OfflineSpeechEngine(
 
     private fun postError(code: Int) {
         main.post {
-            if (active.getAndSet(false)) {
+            if (!cancelled.get() && delivered.compareAndSet(false, true)) {
                 listener.onError(code)
             }
         }
@@ -238,6 +249,8 @@ class OfflineSpeechEngine(
         private val unloadHandler = Handler(Looper.getMainLooper())
         @Volatile
         private var cachedModel: Model? = null
+        private var activeUsers: Int = 0
+        private var pendingUnload: Boolean = false
 
         private val unloadRunnable = Runnable {
             Thread({ unloadCachedModel() }, "AetherVoskUnload").start()
@@ -246,12 +259,30 @@ class OfflineSpeechEngine(
         private fun acquireModel(context: Context): Model? {
             unloadHandler.removeCallbacks(unloadRunnable)
             synchronized(modelLock) {
-                cachedModel?.let { return it }
+                pendingUnload = false
+                cachedModel?.let {
+                    activeUsers++
+                    return it
+                }
                 if (!VoskModelStore.isInstalled(context)) return null
                 return runCatching {
                     LibVosk.setLogLevel(LogLevel.WARNINGS)
-                    Model(VoskModelStore.modelDir(context).absolutePath).also { cachedModel = it }
+                    Model(VoskModelStore.modelDir(context).absolutePath).also {
+                        cachedModel = it
+                        activeUsers++
+                    }
                 }.getOrNull()
+            }
+        }
+
+        private fun releaseModelRef() {
+            synchronized(modelLock) {
+                if (activeUsers > 0) activeUsers--
+                if (activeUsers == 0 && pendingUnload) {
+                    pendingUnload = false
+                    runCatching { cachedModel?.close() }
+                    cachedModel = null
+                }
             }
         }
 
@@ -263,6 +294,11 @@ class OfflineSpeechEngine(
         fun unloadCachedModel() {
             unloadHandler.removeCallbacks(unloadRunnable)
             synchronized(modelLock) {
+                if (activeUsers > 0) {
+                    pendingUnload = true
+                    return
+                }
+                pendingUnload = false
                 runCatching { cachedModel?.close() }
                 cachedModel = null
             }

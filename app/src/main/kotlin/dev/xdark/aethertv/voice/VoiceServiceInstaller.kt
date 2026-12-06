@@ -55,8 +55,7 @@ object VoiceServiceInstaller {
     private val _installState = MutableStateFlow<VoiceApkInstallState>(VoiceApkInstallState.Idle)
     val installState: StateFlow<VoiceApkInstallState> = _installState.asStateFlow()
 
-    @Volatile
-    private var busy = false
+    private val busy = java.util.concurrent.atomic.AtomicBoolean(false)
 
     fun recognitionComponent(): ComponentName =
         ComponentName(VOICE_SERVICE_PKG, KATNISS_RECOGNITION_SERVICE)
@@ -87,15 +86,15 @@ object VoiceServiceInstaller {
     }
 
     suspend fun downloadAndInstall(context: Context): Boolean = withContext(Dispatchers.IO) {
-        if (busy) return@withContext false
-        busy = true
+        if (!busy.compareAndSet(false, true)) return@withContext false
         val appCtx = context.applicationContext
         val dir = File(appCtx.cacheDir, "voice_apk").apply { mkdirs() }
         val apkFile = File(dir, "Vidda-Voice-Service.apk")
 
+        var conn: HttpURLConnection? = null
         try {
             _installState.value = VoiceApkInstallState.Downloading(0)
-            val conn = (URL(APK_URL).openConnection() as HttpURLConnection).apply {
+            conn = (URL(APK_URL).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 15_000
                 readTimeout = 30_000
                 instanceFollowRedirects = true
@@ -105,7 +104,7 @@ object VoiceServiceInstaller {
             if (code !in 200..299) {
                 throw IllegalStateException("HTTP $code при загрузке APK")
             }
-            val total = conn.contentLengthLong.coerceAtLeast(1L)
+            val contentLength = conn.contentLengthLong
             var downloaded = 0L
             var lastEmit = 0L
             val digest = MessageDigest.getInstance("SHA-256")
@@ -120,15 +119,18 @@ object VoiceServiceInstaller {
                         digest.update(buf, 0, n)
                         downloaded += n
                         val now = System.currentTimeMillis()
-                        if (now - lastEmit >= 150L || downloaded >= total) {
+                        if (now - lastEmit >= 150L || (contentLength > 0L && downloaded >= contentLength)) {
                             lastEmit = now
-                            val pct = ((downloaded * 100L) / total).toInt().coerceIn(0, 100)
+                            val pct = if (contentLength > 0L) {
+                                ((downloaded * 100L) / contentLength).toInt().coerceIn(0, 100)
+                            } else {
+                                ((downloaded / (80 * 1024L)).toInt()).coerceIn(1, 99)
+                            }
                             _installState.value = VoiceApkInstallState.Downloading(pct)
                         }
                     }
                 }
             }
-            conn.disconnect()
 
             _installState.value = VoiceApkInstallState.Verifying
             val actualHash = digest.digest().joinToString("") { "%02x".format(it) }
@@ -139,12 +141,17 @@ object VoiceServiceInstaller {
 
             _installState.value = VoiceApkInstallState.Installing
             // Path A: 1-click hands-free install via local ADB (also auto-grants RECORD_AUDIO!)
-            // Copy to external app dir first so ADB shell (uid 2000) can read it cleanly.
             val adb = LocalAdbClient(appCtx)
             val extDir = appCtx.getExternalFilesDir(null)
             val adbReadableApk = if (extDir != null) {
-                File(extDir, "vidda_voice_service.apk").also { dst ->
-                    runCatching { apkFile.copyTo(dst, overwrite = true) }
+                val dst = File(extDir, "vidda_voice_service.apk")
+                val okCopy = runCatching {
+                    apkFile.copyTo(dst, overwrite = true)
+                    dst.length() == apkFile.length()
+                }.getOrDefault(false)
+                if (okCopy) dst else {
+                    runCatching { dst.delete() }
+                    null
                 }
             } else {
                 null
@@ -175,16 +182,22 @@ object VoiceServiceInstaller {
             }
             appCtx.startActivity(installIntent)
             _installState.value = VoiceApkInstallState.Done("Открыт установщик APK — подтвердите установку")
-            true
+            // Return false on manual fallback so ViewModel doesn't toast premature "готов ✓" before user confirms
+            false
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            runCatching { apkFile.delete() }
+            throw ce
         } catch (t: Throwable) {
+            runCatching { apkFile.delete() }
             _installState.value = VoiceApkInstallState.Error(t.message ?: "Ошибка установки сервиса")
             false
         } finally {
-            busy = false
+            runCatching { conn?.disconnect() }
+            busy.set(false)
         }
     }
 
     fun resetState() {
-        if (!busy) _installState.value = VoiceApkInstallState.Idle
+        if (!busy.get()) _installState.value = VoiceApkInstallState.Idle
     }
 }

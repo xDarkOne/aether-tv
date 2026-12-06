@@ -100,15 +100,34 @@ fun DiagnosticsOverlay(
     var refreshTick by remember { mutableIntStateOf(0) }
     val telemetry by ViddaTelemetryHub.state.collectAsStateWithLifecycle()
 
-    val metrics = remember(visible, refreshTick) {
-        readDiagnostics(context)
+    var metrics by remember {
+        mutableStateOf(
+            DiagMetrics(
+                ramText = "—",
+                storageText = "—",
+                aerialCacheMb = "—",
+                imageCacheMb = "—",
+                notificationListenerActive = AetherNotificationListener.isConnected,
+            ),
+        )
+    }
+
+    LaunchedEffect(visible, refreshTick) {
+        if (visible) {
+            metrics = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                readDiagnostics(context)
+            }
+        }
     }
 
     LaunchedEffect(visible) {
         if (visible) {
+            delay(40L)
             runCatching { firstFocus.requestFocus() }
             while (true) {
-                ViddaTelemetryHub.updateCpuTemp()
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    ViddaTelemetryHub.updateCpuTemp()
+                }
                 delay(2_000L)
             }
         }
@@ -477,6 +496,7 @@ private fun readDiagnostics(context: Context): DiagMetrics {
 
     val imageBytes = runCatching {
         val dirs = listOf(
+            File(context.cacheDir, "coil_posters"),
             File(context.cacheDir, "image_cache"),
             File(context.filesDir, "wallpapers"),
             File(context.filesDir, "tt_thumbs"),

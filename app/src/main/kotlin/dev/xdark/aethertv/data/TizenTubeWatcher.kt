@@ -96,30 +96,61 @@ class TizenTubeWatcher(
         sessionsListener = null
     }
 
+    private val ioMutex = kotlinx.coroutines.sync.Mutex()
+
     suspend fun loadHistory(): List<MediaCard> = withContext(Dispatchers.IO) {
-        if (!historyFile.isFile) return@withContext emptyList()
-        runCatching { json.decodeFromString<List<MediaCard>>(historyFile.readText()) }
-            .getOrDefault(emptyList())
+        ioMutex.lock()
+        try {
+            if (!historyFile.isFile) return@withContext emptyList()
+            runCatching { json.decodeFromString<List<MediaCard>>(historyFile.readText()) }
+                .getOrDefault(emptyList())
+        } finally {
+            ioMutex.unlock()
+        }
     }
 
     suspend fun captureLatestIfAvailable(): List<MediaCard> = withContext(Dispatchers.IO) {
-        val current = loadHistory().toMutableList()
-        val liveCard = probeLiveTizenTubeCard()
-        if (liveCard != null) {
-            val prev = current.firstOrNull { it.id == liveCard.id || it.title.equals(liveCard.title, ignoreCase = true) }
-            // Preserve previously captured local thumbnail if the latest metadata temporarily lacked artwork
-            val enriched = if (liveCard.posterUrl == null && prev?.posterUrl != null) {
-                liveCard.copy(posterUrl = prev.posterUrl, backdropUrl = prev.backdropUrl ?: prev.posterUrl)
+        ioMutex.lock()
+        try {
+            val current = if (historyFile.isFile) {
+                runCatching { json.decodeFromString<List<MediaCard>>(historyFile.readText()) }
+                    .getOrDefault(emptyList())
+                    .toMutableList()
             } else {
-                liveCard
+                mutableListOf()
             }
-            current.removeAll { it.id == enriched.id || it.title.equals(enriched.title, ignoreCase = true) }
-            current.add(0, enriched)
-            val trimmed = current.take(MAX_HISTORY)
-            runCatching { historyFile.writeText(json.encodeToString(trimmed)) }
-            return@withContext trimmed
+            val liveCard = probeLiveTizenTubeCard()
+            if (liveCard != null) {
+                val prev = current.firstOrNull { it.id == liveCard.id || it.title.equals(liveCard.title, ignoreCase = true) }
+                // Preserve previously captured local thumbnail if the latest metadata temporarily lacked artwork
+                val enriched = if (liveCard.posterUrl == null && prev?.posterUrl != null) {
+                    liveCard.copy(posterUrl = prev.posterUrl, backdropUrl = prev.backdropUrl ?: prev.posterUrl)
+                } else {
+                    liveCard
+                }
+                current.removeAll { it.id == enriched.id || it.title.equals(enriched.title, ignoreCase = true) }
+                current.add(0, enriched)
+                val trimmed = current.take(MAX_HISTORY)
+                runCatching {
+                    val encoded = json.encodeToString(trimmed)
+                    val tmp = File(historyFile.parentFile, "${historyFile.name}.tmp")
+                    tmp.writeText(encoded)
+                    if (!tmp.renameTo(historyFile)) {
+                        historyFile.writeText(encoded)
+                        tmp.delete()
+                    }
+                    // Prune evicted thumbnails so files/tt_thumbs/ never grows unbounded
+                    val keepPaths = trimmed.mapNotNull { it.posterUrl?.removePrefix("file://") }.toSet()
+                    thumbsDir.listFiles()?.forEach { f ->
+                        if (f.isFile && f.absolutePath !in keepPaths) runCatching { f.delete() }
+                    }
+                }
+                return@withContext trimmed
+            }
+            current
+        } finally {
+            ioMutex.unlock()
         }
-        current
     }
 
     private suspend fun probeLiveTizenTubeCard(): MediaCard? {

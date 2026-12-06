@@ -88,27 +88,54 @@ private class HttpUrlConnectionFetcher(
     private fun download(startUrl: String): Buffer {
         var target = URL(startUrl)
         repeat(5) {
-            val conn = (target.openConnection() as HttpURLConnection).apply {
-                instanceFollowRedirects = false
-                connectTimeout = 7_000
-                readTimeout = 10_000
-                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 11; TV) AetherTV/1.0")
+            val scheme = target.protocol.lowercase()
+            if (scheme != "http" && scheme != "https") {
+                throw IOException("Unsupported URL scheme: $scheme")
             }
-            val code = conn.responseCode
-            val loc = conn.getHeaderField("Location")
-            if (code in setOf(301, 302, 303, 307, 308) && loc != null) {
-                conn.disconnect()
-                target = URL(target, loc)
-            } else {
-                try {
+            val conn = (target.openConnection() as? HttpURLConnection)
+                ?: throw IOException("Non-HTTP connection for $target")
+            try {
+                conn.instanceFollowRedirects = false
+                conn.connectTimeout = 7_000
+                conn.readTimeout = 10_000
+                conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 11; TV) AetherTV/1.0")
+                val code = conn.responseCode
+                val loc = conn.getHeaderField("Location")
+                if (code in setOf(301, 302, 303, 307, 308) && loc != null) {
+                    val next = URL(target, loc)
+                    val nextScheme = next.protocol.lowercase()
+                    if (nextScheme != "http" && nextScheme != "https") {
+                        throw IOException("Blocked redirect to $nextScheme")
+                    }
+                    if (scheme == "https" && nextScheme == "http") {
+                        throw IOException("Blocked HTTPS->HTTP downgrade for $startUrl")
+                    }
+                    target = next
+                } else {
                     if (code != HttpURLConnection.HTTP_OK) throw IOException("HTTP $code for $startUrl")
-                    return Buffer().apply { conn.inputStream.use { readFrom(it) } }
-                } finally {
-                    conn.disconnect()
+                    val out = Buffer()
+                    val chunk = ByteArray(16 * 1024)
+                    var total = 0L
+                    conn.inputStream.use { inp ->
+                        while (true) {
+                            val n = inp.read(chunk)
+                            if (n < 0) break
+                            total += n
+                            if (total > MAX_IMAGE_BYTES) throw IOException("Image exceeds max size ($MAX_IMAGE_BYTES bytes)")
+                            out.write(chunk, 0, n)
+                        }
+                    }
+                    return out
                 }
+            } finally {
+                runCatching { conn.disconnect() }
             }
         }
         throw IOException("Too many redirects for $startUrl")
+    }
+
+    private companion object {
+        const val MAX_IMAGE_BYTES = 16L * 1024L * 1024L
     }
 
     class Factory : Fetcher.Factory<Uri> {

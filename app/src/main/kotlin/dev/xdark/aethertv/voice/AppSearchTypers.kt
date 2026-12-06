@@ -172,7 +172,8 @@ class AppSearchTypers(private val service: AccessibilityService) {
         }
         if (hasOsk) {
             hideHint()
-            typeRutubeChar(token, query.lowercase(Locale("ru")), index = 0)
+            val normalized = query.lowercase(Locale.forLanguageTag("ru")).replace('ё', 'е')
+            typeRutubeChar(token, normalized, index = 0, submit = true)
             return
         }
 
@@ -183,54 +184,77 @@ class AppSearchTypers(private val service: AccessibilityService) {
         handler.postDelayed({ runRutubeTyper(token, query, startedAt) }, 350L)
     }
 
-    private fun typeRutubeChar(token: Int, text: String, index: Int) {
-        if (token != activeTaskToken) return
-        if (index >= text.length) return
-
-        val roots = allPackageRoots(VoiceAppRouter.PKG_RUTUBE_TV) + allPackageRoots(VoiceAppRouter.PKG_RUTUBE_OLD)
-        if (roots.isEmpty()) return
-
-        val ch = text[index]
+    private fun findRutubeKeyNode(roots: List<AccessibilityNodeInfo>, ch: Char): AccessibilityNodeInfo? {
         val keyText = if (ch == ' ') "пробел" else ch.toString()
-        val keyNode = roots.firstNotNullOfOrNull { root ->
+        return roots.firstNotNullOfOrNull { root ->
             findKeyboardKey(root, keyText)
                 ?: if (ch == ' ') findKeyboardKey(root, " ") else null
         }
+    }
+
+    private fun typeRutubeChar(token: Int, text: String, index: Int, submit: Boolean) {
+        if (token != activeTaskToken) return
+        val roots = allPackageRoots(VoiceAppRouter.PKG_RUTUBE_TV) + allPackageRoots(VoiceAppRouter.PKG_RUTUBE_OLD)
+        if (roots.isEmpty()) return
+
+        if (index >= text.length) {
+            if (submit) {
+                val submitBtn = roots.firstNotNullOfOrNull { root ->
+                    findKeyboardKey(root, "поиск")
+                        ?: findKeyboardKey(root, "найти")
+                        ?: findKeyboardKey(root, "search")
+                        ?: findKeyboardKey(root, "готово")
+                }
+                if (submitBtn != null) {
+                    val clickable = if (submitBtn.isClickable) submitBtn else submitBtn.parent
+                    runCatching { clickable?.performAction(AccessibilityNodeInfo.ACTION_CLICK) }
+                }
+            }
+            return
+        }
+
+        val ch = text[index]
+        val keyNode = findRutubeKeyNode(roots, ch)
 
         if (keyNode != null) {
             val clickable = if (keyNode.isClickable) keyNode else keyNode.parent
             runCatching { clickable?.performAction(AccessibilityNodeInfo.ACTION_CLICK) }
-            handler.postDelayed({ typeRutubeChar(token, text, index + 1) }, 75L)
+            handler.postDelayed({ typeRutubeChar(token, text, index + 1, submit) }, 75L)
         } else {
-            // Try switching language key (EN / RU / ABC / АБВ) once if char not found on current layout
+            // Prioritize "123" for digits/punctuation, otherwise switch language (EN / RU / ABC / АБВ)
             val langBtn = roots.firstNotNullOfOrNull { root ->
-                findKeyboardKey(root, "en")
-                    ?: findKeyboardKey(root, "ru")
-                    ?: findKeyboardKey(root, "abc")
-                    ?: findKeyboardKey(root, "абв")
-                    ?: findKeyboardKey(root, "123")
+                if (ch.isDigit()) {
+                    findKeyboardKey(root, "123")
+                        ?: findKeyboardKey(root, "123#")
+                } else {
+                    findKeyboardKey(root, "en")
+                        ?: findKeyboardKey(root, "ru")
+                        ?: findKeyboardKey(root, "abc")
+                        ?: findKeyboardKey(root, "абв")
+                        ?: findKeyboardKey(root, "123")
+                }
             }
             if (langBtn != null) {
                 val clickable = if (langBtn.isClickable) langBtn else langBtn.parent
                 runCatching { clickable?.performAction(AccessibilityNodeInfo.ACTION_CLICK) }
-                handler.postDelayed({ typeRutubeCharRetry(token, text, index) }, 160L)
+                handler.postDelayed({ typeRutubeCharRetry(token, text, index, submit) }, 160L)
             } else {
                 // Skip unsupported symbol and continue
-                handler.postDelayed({ typeRutubeChar(token, text, index + 1) }, 40L)
+                handler.postDelayed({ typeRutubeChar(token, text, index + 1, submit) }, 40L)
             }
         }
     }
 
-    private fun typeRutubeCharRetry(token: Int, text: String, index: Int) {
+    private fun typeRutubeCharRetry(token: Int, text: String, index: Int, submit: Boolean) {
         if (token != activeTaskToken || index >= text.length) return
         val roots = allPackageRoots(VoiceAppRouter.PKG_RUTUBE_TV) + allPackageRoots(VoiceAppRouter.PKG_RUTUBE_OLD)
         val ch = text[index]
-        val keyNode = roots.firstNotNullOfOrNull { findKeyboardKey(it, ch.toString()) }
+        val keyNode = findRutubeKeyNode(roots, ch)
         if (keyNode != null) {
             val clickable = if (keyNode.isClickable) keyNode else keyNode.parent
             runCatching { clickable?.performAction(AccessibilityNodeInfo.ACTION_CLICK) }
         }
-        handler.postDelayed({ typeRutubeChar(token, text, index + 1) }, 75L)
+        handler.postDelayed({ typeRutubeChar(token, text, index + 1, submit) }, 75L)
     }
 
     // --- Accessibility Tree Helpers ---

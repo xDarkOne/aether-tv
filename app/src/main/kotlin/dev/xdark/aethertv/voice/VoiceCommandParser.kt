@@ -206,8 +206,11 @@ object VoiceCommandParser {
             if (lNorm == target) {
                 return VoiceIntent.OpenPackage(pkg, label)
             }
-            if (lNorm.contains(target) || target.contains(lNorm)) {
-                val diff = kotlin.math.abs(lNorm.length - target.length)
+            val diff = kotlin.math.abs(lNorm.length - target.length)
+            val wordBoundaryMatch = lNorm.length >= 3 && diff <= 4 && (
+                lNorm.split(' ').any { it == target } || target.split(' ').any { it == lNorm }
+            )
+            if (wordBoundaryMatch) {
                 if (diff < bestScore) {
                     bestScore = diff
                     bestPkg = pkg
@@ -247,16 +250,19 @@ object VoiceCommandParser {
                 }
             }
         }
-        // Second pass: fuzzy 1-word Levenshtein match (catches slight ASR typos like "рутюб", "футюба", "ютуп")
+        // Second pass: strict fuzzy 1-word Levenshtein match ONLY when token is at position 0
+        // OR immediately preceded by an open/search verb or preposition (prevents hijacking movie titles like "Back to the Future" or "Четыре лапы")
+        val contextPrefixes = prepositions + openVerbs + searchVerbs
         for (i in tokens.indices) {
             val tok = tokens[i]
-            if (tok.length < 4) continue
+            if (tok.length < 5) continue
+            val hasContext = i == 0 || tokens[i - 1] in contextPrefixes
+            if (!hasContext) continue
             for ((aliases, cat) in categoryAliases) {
                 for (alias in aliases) {
-                    if (' ' in alias || alias.length < 4) continue
+                    if (' ' in alias || alias.length < 6) continue
                     val dist = levenshtein(tok, alias)
-                    val maxDist = if (alias.length >= 6) 2 else 1
-                    if (dist <= maxDist) {
+                    if (dist <= 1) {
                         return SpanMatch(cat, i, i + 1)
                     }
                 }

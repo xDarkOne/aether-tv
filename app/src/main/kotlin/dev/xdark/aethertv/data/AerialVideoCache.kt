@@ -54,10 +54,14 @@ object AerialVideoCache {
     }
 
     fun isCached(context: Context, uri: String): Boolean {
-        if (!uri.startsWith("http")) return true
+        if (uri.isBlank()) return false
+        if (!uri.startsWith("http")) {
+            val path = uri.removePrefix("file://")
+            return File(path).isFile
+        }
         return runCatching {
             val c = get(context)
-            c.getCachedSpans(uri).isNotEmpty()
+            c.getCachedSpans(uri).sumOf { it.length } >= 64 * 1024L
         }.getOrDefault(false)
     }
 
@@ -71,10 +75,15 @@ object AerialVideoCache {
     fun clearCache(context: Context) {
         synchronized(this) {
             runCatching {
-                cache?.let { c ->
-                    c.keys.toList().forEach { key ->
-                        runCatching { c.removeResource(key) }
+                val active = cache
+                if (active != null) {
+                    active.keys.toList().forEach { key ->
+                        runCatching { active.removeResource(key) }
                     }
+                } else {
+                    // When SimpleCache hasn't been opened yet in this process, delete files directly on disk
+                    val dir = File(context.applicationContext.cacheDir, CACHE_DIR_NAME)
+                    if (dir.exists()) dir.deleteRecursively()
                 }
             }
         }

@@ -3,11 +3,14 @@ package dev.xdark.aethertv.data
 import android.content.Context
 import android.content.Intent
 import androidx.core.content.FileProvider
+import dev.xdark.aethertv.vidda.AdbShellResult
 import dev.xdark.aethertv.vidda.LocalAdbClient
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -33,8 +36,8 @@ sealed interface AppUpdateState {
 /**
  * Self-contained GitHub Releases auto-updater for Aether TV (`xDarkOne/aether-tv`).
  *
- * - Compares semantic versions (`v1.0.1` > `1.0.0`).
- * - Downloads the release APK with live progress.
+ * - Compares semantic versions (`v1.0.1` > `1.0.0`, stable > pre-release).
+ * - Downloads the release APK atomically with integrity checks and live progress.
  * - Installs hands-free in 1 click via local ADB (`pm install -r`) when authorized,
  *   or opens the standard Android TV PackageInstaller via [FileProvider] otherwise.
  */
@@ -45,8 +48,10 @@ object AppUpdater {
     private val _state = MutableStateFlow<AppUpdateState>(AppUpdateState.Idle)
     val state: StateFlow<AppUpdateState> = _state.asStateFlow()
 
-    @Volatile
-    private var busy = false
+    private val busy = AtomicBoolean(false)
+
+    private fun JSONObject.optCleanString(key: String): String =
+        if (isNull(key)) "" else optString(key, "").trim()
 
     fun installedVersionName(context: Context): String = runCatching {
         context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.0.0"
@@ -54,13 +59,13 @@ object AppUpdater {
 
     suspend fun checkForUpdates(context: Context, silent: Boolean = false): AppUpdateState =
         withContext(Dispatchers.IO) {
-            if (busy) return@withContext _state.value
-            busy = true
+            if (!busy.compareAndSet(false, true)) return@withContext _state.value
             val current = installedVersionName(context)
             if (!silent) _state.value = AppUpdateState.Checking
 
+            var conn: HttpURLConnection? = null
             try {
-                val conn = (URL(LATEST_RELEASE_API).openConnection() as HttpURLConnection).apply {
+                conn = (URL(LATEST_RELEASE_API).openConnection() as HttpURLConnection).apply {
                     connectTimeout = 10_000
                     readTimeout = 12_000
                     setRequestProperty("Accept", "application/vnd.github+json")
@@ -76,11 +81,10 @@ object AppUpdater {
                     throw IllegalStateException("GitHub API HTTP $code")
                 }
                 val body = conn.inputStream.bufferedReader().use { it.readText() }
-                conn.disconnect()
 
                 val json = JSONObject(body)
-                val tag = json.optString("tag_name", "").trim().removePrefix("v").removePrefix("V")
-                val notes = json.optString("body", "").trim()
+                val tag = json.optCleanString("tag_name").removePrefix("v").removePrefix("V")
+                val notes = json.optCleanString("body")
                 val assets = json.optJSONArray("assets")
 
                 var apkUrl: String? = null
@@ -88,9 +92,9 @@ object AppUpdater {
                 if (assets != null) {
                     for (i in 0 until assets.length()) {
                         val a = assets.optJSONObject(i) ?: continue
-                        val name = a.optString("name", "")
+                        val name = a.optCleanString("name")
                         if (name.endsWith(".apk", ignoreCase = true)) {
-                            apkUrl = a.optString("browser_download_url", "").takeIf { it.isNotBlank() }
+                            apkUrl = a.optCleanString("browser_download_url").takeIf { it.isNotBlank() }
                             apkSize = a.optLong("size", 0L)
                             break
                         }
@@ -109,26 +113,33 @@ object AppUpdater {
                 }
                 _state.value = result
                 result
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (t: Throwable) {
                 val err = AppUpdateState.Error(t.message ?: "Нет связи с GitHub")
                 if (!silent) _state.value = err
                 err
             } finally {
-                busy = false
+                runCatching { conn?.disconnect() }
+                busy.set(false)
             }
         }
 
     suspend fun downloadAndInstall(context: Context, update: AppUpdateState.Available): Boolean =
         withContext(Dispatchers.IO) {
-            if (busy) return@withContext false
-            busy = true
+            if (!busy.compareAndSet(false, true)) return@withContext false
             val appCtx = context.applicationContext
             val dir = File(appCtx.cacheDir, "updates").apply { mkdirs() }
-            val apkFile = File(dir, "aether-tv-${update.version}.apk")
+            // Prune stale APKs & sanitize remote tag_name against path traversal
+            dir.listFiles()?.forEach { runCatching { it.delete() } }
+            val safeVersion = update.version.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "latest" }
+            val tmpFile = File(dir, "aether-tv-$safeVersion.apk.tmp")
+            val apkFile = File(dir, "aether-tv-$safeVersion.apk")
 
+            var conn: HttpURLConnection? = null
             try {
                 _state.value = AppUpdateState.Downloading(update.version, 0)
-                val conn = (URL(update.downloadUrl).openConnection() as HttpURLConnection).apply {
+                conn = (URL(update.downloadUrl).openConnection() as HttpURLConnection).apply {
                     connectTimeout = 15_000
                     readTimeout = 30_000
                     instanceFollowRedirects = true
@@ -138,12 +149,17 @@ object AppUpdater {
                 if (code !in 200..299) {
                     throw IllegalStateException("HTTP $code при скачивании APK")
                 }
-                val total = conn.contentLengthLong.coerceAtLeast(1L)
+                val contentLength = conn.contentLengthLong
+                val expectedBytes = when {
+                    contentLength > 0L -> contentLength
+                    update.sizeMb > 0f -> (update.sizeMb * 1_048_576f).toLong()
+                    else -> -1L
+                }
                 var downloaded = 0L
                 var lastEmit = 0L
 
                 conn.inputStream.use { inp ->
-                    FileOutputStream(apkFile).use { out ->
+                    FileOutputStream(tmpFile).use { out ->
                         val buf = ByteArray(32 * 1024)
                         while (true) {
                             val n = inp.read(buf)
@@ -151,19 +167,34 @@ object AppUpdater {
                             out.write(buf, 0, n)
                             downloaded += n
                             val now = System.currentTimeMillis()
-                            if (now - lastEmit >= 160L || downloaded >= total) {
+                            if (now - lastEmit >= 160L || (expectedBytes > 0L && downloaded >= expectedBytes)) {
                                 lastEmit = now
-                                val pct = ((downloaded * 100L) / total).toInt().coerceIn(0, 100)
+                                val pct = if (expectedBytes > 0L) {
+                                    ((downloaded * 100L) / expectedBytes).toInt().coerceIn(0, 100)
+                                } else {
+                                    ((downloaded / (150 * 1024L)).toInt()).coerceIn(1, 99)
+                                }
                                 _state.value = AppUpdateState.Downloading(update.version, pct)
                             }
                         }
                     }
                 }
-                conn.disconnect()
 
-                if (apkFile.length() < 1_000_000L) {
+                if ((contentLength > 0L && downloaded != contentLength) || tmpFile.length() < 1_000_000L) {
+                    tmpFile.delete()
+                    throw IllegalStateException("Загруженный APK повреждён или неполный")
+                }
+                if (!tmpFile.renameTo(apkFile)) {
+                    tmpFile.copyTo(apkFile, overwrite = true)
+                    tmpFile.delete()
+                }
+                val parsedPkg = runCatching {
+                    @Suppress("DEPRECATION")
+                    appCtx.packageManager.getPackageArchiveInfo(apkFile.absolutePath, 0)
+                }.getOrNull()
+                if (parsedPkg == null) {
                     apkFile.delete()
-                    throw IllegalStateException("Загруженный APK повреждён")
+                    throw IllegalStateException("Загруженный файл не является валидным APK")
                 }
 
                 _state.value = AppUpdateState.Installing(update.version)
@@ -171,17 +202,24 @@ object AppUpdater {
                 // Path A: 1-click hands-free install via local ADB (copies to shell-readable external files dir)
                 val extDir = appCtx.getExternalFilesDir(null)
                 val adbApk = if (extDir != null) {
-                    File(extDir, "aether_update.apk").also { dst ->
-                        runCatching { apkFile.copyTo(dst, overwrite = true) }
+                    val dst = File(extDir, "aether_update.apk")
+                    val copiedOk = runCatching {
+                        apkFile.copyTo(dst, overwrite = true)
+                        dst.length() == apkFile.length()
+                    }.getOrDefault(false)
+                    if (copiedOk) dst else {
+                        runCatching { dst.delete() }
+                        null
                     }
                 } else {
                     null
                 }
                 if (adbApk != null && adbApk.isFile) {
                     val adb = LocalAdbClient(appCtx)
-                    // Installing ourselves restarts the app; schedule a quick relaunch right after pm install!
-                    val cmd = "pm install -r '${adbApk.absolutePath}' && rm -f '${adbApk.absolutePath}' && am start -n ${appCtx.packageName}/.MainActivity"
-                    val ok = adb.shell(cmd, offerKey = false, timeoutMillis = 60_000) is dev.xdark.aethertv.vidda.AdbShellResult.Ok
+                    // Detach post-install relaunch so killing our process mid-install doesn't drop am start
+                    val cmd = "pm install -r '${adbApk.absolutePath}' && rm -f '${adbApk.absolutePath}' && (nohup am start -n ${appCtx.packageName}/.MainActivity >/dev/null 2>&1 &)"
+                    val res = adb.shell(cmd, offerKey = false, timeoutMillis = 60_000)
+                    val ok = res is AdbShellResult.Ok && res.output.contains("Success", ignoreCase = true)
                     if (ok) {
                         apkFile.delete()
                         return@withContext true
@@ -196,24 +234,44 @@ object AppUpdater {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
                 appCtx.startActivity(install)
+                // Reset back to Available so cancelling PackageInstaller never leaves the button stuck in Installing
+                _state.value = update
                 true
+            } catch (ce: CancellationException) {
+                runCatching { tmpFile.delete() }
+                throw ce
             } catch (t: Throwable) {
+                runCatching { tmpFile.delete() }
                 _state.value = AppUpdateState.Error(t.message ?: "Ошибка обновления")
                 false
             } finally {
-                busy = false
+                runCatching { conn?.disconnect() }
+                busy.set(false)
             }
         }
 
     internal fun isNewerVersion(remote: String, local: String): Boolean {
-        val r = remote.split('.').map { it.takeWhile(Char::isDigit).toIntOrNull() ?: 0 }
-        val l = local.split('.').map { it.takeWhile(Char::isDigit).toIntOrNull() ?: 0 }
-        val n = maxOf(r.size, l.size)
+        val (rCore, rPre) = splitVersion(remote)
+        val (lCore, lPre) = splitVersion(local)
+        val n = maxOf(rCore.size, lCore.size)
         for (i in 0 until n) {
-            val rv = r.getOrElse(i) { 0 }
-            val lv = l.getOrElse(i) { 0 }
+            val rv = rCore.getOrElse(i) { 0 }
+            val lv = lCore.getOrElse(i) { 0 }
             if (rv != lv) return rv > lv
         }
+        // Equal numeric core: stable (no prerelease) is newer than any prerelease
+        if (rPre == null && lPre != null) return true
+        if (rPre != null && lPre == null) return false
+        if (rPre != null && lPre != null) return rPre > lPre
         return false
+    }
+
+    private fun splitVersion(raw: String): Pair<List<Int>, String?> {
+        val cleaned = raw.trim().removePrefix("v").removePrefix("V")
+        val dash = cleaned.indexOf('-')
+        val coreStr = if (dash >= 0) cleaned.substring(0, dash) else cleaned
+        val preStr = if (dash >= 0) cleaned.substring(dash + 1).takeIf { it.isNotBlank() } else null
+        val core = coreStr.split('.').map { it.takeWhile(Char::isDigit).toIntOrNull() ?: 0 }
+        return core to preStr
     }
 }

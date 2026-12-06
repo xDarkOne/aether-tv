@@ -1,6 +1,7 @@
 package dev.xdark.aethertv.voice
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -12,6 +13,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -25,6 +27,8 @@ import android.view.View
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 import androidx.core.content.ContextCompat
 import dev.xdark.aethertv.model.VoiceEngineMode
 import dev.xdark.aethertv.vidda.RemoteBridge
@@ -46,8 +50,10 @@ class VoiceOverlayActivity : Activity(), RecognitionListener {
     private var offlineEngine: OfflineSpeechEngine? = null
     private var usingOffline = false
     private var alreadyFellBackToOffline = false
+    private var awaitingPermission = false
     private var finished = false
     private var lastPartial = ""
+    private var backInvokedCallback: OnBackInvokedCallback? = null
 
     private lateinit var siriOrb: SiriOrbView
     private lateinit var titleText: TextView
@@ -64,11 +70,13 @@ class VoiceOverlayActivity : Activity(), RecognitionListener {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        mode = intent.getStringExtra(EXTRA_MODE) ?: MODE_COMMAND
-        foregroundPkg = intent.getStringExtra(EXTRA_FOREGROUND_PKG)
-        hasFocusedEditable = intent.getBooleanExtra(EXTRA_HAS_EDITABLE, false)
-
         setContentView(buildGlassUi())
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val cb = OnBackInvokedCallback { finishCleanly() }
+            backInvokedCallback = cb
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, cb)
+        }
 
         ContextCompat.registerReceiver(
             this,
@@ -77,8 +85,29 @@ class VoiceOverlayActivity : Activity(), RecognitionListener {
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
 
+        handleIncomingIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handler.removeCallbacksAndMessages(null)
+        teardownRecognizers()
+        finished = false
+        usingOffline = false
+        alreadyFellBackToOffline = false
+        awaitingPermission = false
+        lastPartial = ""
+        handleIncomingIntent(intent)
+    }
+
+    private fun handleIncomingIntent(inIntent: Intent) {
+        mode = inIntent.getStringExtra(EXTRA_MODE) ?: MODE_COMMAND
+        foregroundPkg = inIntent.getStringExtra(EXTRA_FOREGROUND_PKG)
+        hasFocusedEditable = inIntent.getBooleanExtra(EXTRA_HAS_EDITABLE, false)
+
         // Direct test / automation shortcut: `--es phrase "найди на ютубе трейлер дюны"`
-        val testPhrase = intent.getStringExtra(EXTRA_PHRASE)?.trim()
+        val testPhrase = inIntent.getStringExtra(EXTRA_PHRASE)?.trim()
         if (!testPhrase.isNullOrBlank()) {
             engineBadge.text = "Тест команды"
             titleText.text = "«$testPhrase»"
@@ -90,6 +119,15 @@ class VoiceOverlayActivity : Activity(), RecognitionListener {
         startRecognition()
     }
 
+    override fun onStop() {
+        super.onStop()
+        // Replacement for android:noHistory="true" that does NOT destroy Activity during RECORD_AUDIO permission dialog
+        if (!awaitingPermission && !isFinishing) {
+            finishCleanly()
+        }
+    }
+
+    @SuppressLint("GestureBackNavigation")
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         return when (keyCode) {
             KeyEvent.KEYCODE_BACK,
@@ -114,6 +152,7 @@ class VoiceOverlayActivity : Activity(), RecognitionListener {
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == REQ_RECORD_AUDIO) {
+            awaitingPermission = false
             if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
                 startRecognition()
             } else {
@@ -123,6 +162,10 @@ class VoiceOverlayActivity : Activity(), RecognitionListener {
     }
 
     override fun onDestroy() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            backInvokedCallback?.let { runCatching { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) } }
+            backInvokedCallback = null
+        }
         RemoteBridge.sendVoiceListeningState(this, false)
         runCatching { unregisterReceiver(stopListeningReceiver) }
         handler.removeCallbacksAndMessages(null)
@@ -132,10 +175,12 @@ class VoiceOverlayActivity : Activity(), RecognitionListener {
 
     private fun startRecognition() {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            awaitingPermission = true
             siriOrb.setState(SiriOrbView.OrbState.CONNECTING)
             titleText.text = "Нужен доступ к микрофону"
             subtitleText.text = "Подтвердите системный запрос разрешения"
             runCatching { requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_RECORD_AUDIO) }
+                .onFailure { awaitingPermission = false }
             return
         }
         val prefs = VoiceAppRouter.readVoicePrefs(this)
@@ -411,7 +456,7 @@ class VoiceOverlayActivity : Activity(), RecognitionListener {
         Thread({
             val match = VoiceAppRouter.findInKinopoisk(appCtx, query)
             runOnUiThread {
-                if (isFinishing) return@runOnUiThread
+                if (isFinishing || isDestroyed) return@runOnUiThread
                 when {
                     match == null -> {
                         siriOrb.setState(SiriOrbView.OrbState.ERROR)

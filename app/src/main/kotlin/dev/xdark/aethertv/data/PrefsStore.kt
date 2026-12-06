@@ -5,11 +5,14 @@ import android.os.Environment
 import dev.xdark.aethertv.model.LauncherPrefs
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 
 class PrefsStore(private val context: Context) {
     private val file = File(context.filesDir, "aether_prefs.json")
+    private val ioMutex = Mutex()
     private val json = Json {
         ignoreUnknownKeys = true
         prettyPrint = true
@@ -17,18 +20,24 @@ class PrefsStore(private val context: Context) {
     }
 
     suspend fun load(): LauncherPrefs = withContext(Dispatchers.IO) {
-        if (!file.exists()) return@withContext LauncherPrefs()
-        runCatching { json.decodeFromString<LauncherPrefs>(file.readText()) }
-            .getOrDefault(LauncherPrefs())
+        ioMutex.withLock {
+            if (!file.exists()) return@withLock LauncherPrefs()
+            runCatching { json.decodeFromString<LauncherPrefs>(file.readText()) }
+                .getOrDefault(LauncherPrefs())
+        }
     }
 
     suspend fun save(prefs: LauncherPrefs) = withContext(Dispatchers.IO) {
-        runCatching {
-            val tmp = File(file.parentFile, "${file.name}.tmp")
-            tmp.writeText(json.encodeToString(prefs))
-            if (!tmp.renameTo(file)) {
-                file.writeText(json.encodeToString(prefs))
-                tmp.delete()
+        ioMutex.withLock {
+            runCatching {
+                val encoded = json.encodeToString(prefs)
+                file.parentFile?.mkdirs()
+                val tmp = File(file.parentFile, "${file.name}.${System.nanoTime()}.tmp")
+                tmp.writeText(encoded)
+                if (!tmp.renameTo(file)) {
+                    file.writeText(encoded)
+                    tmp.delete()
+                }
             }
         }
     }
@@ -52,14 +61,16 @@ class PrefsStore(private val context: Context) {
                 target.writeText(encoded)
                 true
             }.getOrDefault(false)
-            if (ok) return@withContext Result.success(target.name)
+            if (ok) return@withContext Result.success(target.absolutePath)
         }
         Result.failure(IllegalStateException("Не удалось записать бэкап"))
     }
 
     suspend fun importBackup(): Result<LauncherPrefs> = withContext(Dispatchers.IO) {
-        for (candidate in backupCandidates()) {
-            if (!candidate.isFile) continue
+        val sorted = backupCandidates()
+            .filter { it.isFile }
+            .sortedByDescending { it.lastModified() }
+        for (candidate in sorted) {
             val parsed = runCatching {
                 json.decodeFromString<LauncherPrefs>(candidate.readText())
             }.getOrNull()

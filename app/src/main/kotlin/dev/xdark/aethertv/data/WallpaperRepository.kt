@@ -98,8 +98,14 @@ class WallpaperRepository(private val context: Context) {
         return loadCached(index)
     }
 
-    private fun fetchBingMetadata(): List<PhotoGalleryItem> {
-        if (cachedBingItems.size >= 7) return cachedBingItems
+    @Volatile
+    private var cachedBingFetchedAt: Long = 0L
+
+    private fun fetchBingMetadata(forceFresh: Boolean = false): List<PhotoGalleryItem> {
+        val now = System.currentTimeMillis()
+        if (!forceFresh && cachedBingItems.size >= 7 && (now - cachedBingFetchedAt) < CACHE_TTL_MS) {
+            return cachedBingItems
+        }
         return runCatching {
             val apiUrl = URL("https://www.bing.com/HPImageArchive.aspx?format=js&idx=0&n=7&mkt=en-US")
             val jsonText = httpGetText(apiUrl) ?: return@runCatching emptyList()
@@ -132,7 +138,10 @@ class WallpaperRepository(private val context: Context) {
                     )
                 }
             }
-            if (list.isNotEmpty()) cachedBingItems = list
+            if (list.isNotEmpty()) {
+                cachedBingItems = list
+                cachedBingFetchedAt = now
+            }
             list
         }.getOrDefault(emptyList())
     }
@@ -179,9 +188,18 @@ class WallpaperRepository(private val context: Context) {
             }
             val raw = BitmapFactory.decodeFile(file.absolutePath, opts) ?: return null
             val scaled = if (raw.width > 1920 || raw.height > 1080) {
-                Bitmap.createScaledBitmap(raw, 1920, 1080, true).also {
-                    if (it != raw) raw.recycle()
-                }.copy(Bitmap.Config.RGB_565, true)
+                val scale = minOf(1920f / raw.width, 1080f / raw.height)
+                val targetW = (raw.width * scale).toInt().coerceAtLeast(1)
+                val targetH = (raw.height * scale).toInt().coerceAtLeast(1)
+                val resized = Bitmap.createScaledBitmap(raw, targetW, targetH, true)
+                if (resized !== raw) raw.recycle()
+                if (resized.config == Bitmap.Config.RGB_565 && resized.isMutable) {
+                    resized
+                } else {
+                    val mutableCopy = resized.copy(Bitmap.Config.RGB_565, true)
+                    resized.recycle()
+                    mutableCopy ?: return null
+                }
             } else {
                 raw
             }

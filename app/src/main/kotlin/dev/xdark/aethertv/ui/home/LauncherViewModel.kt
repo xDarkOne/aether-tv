@@ -1756,6 +1756,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch(Dispatchers.IO) {
             val app = getApplication<Application>()
             AerialVideoCache.clearCache(app)
+            runCatching { coil3.SingletonImageLoader.get(app).diskCache?.clear() }
+            runCatching { File(app.cacheDir, "coil_posters").deleteRecursively() }
             runCatching { File(app.cacheDir, "image_cache").deleteRecursively() }
             withContext(Dispatchers.Main) {
                 showToast("Кэш Aerial 4K и обложек очищен")

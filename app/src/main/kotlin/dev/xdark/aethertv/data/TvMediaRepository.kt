@@ -232,17 +232,17 @@ class TvMediaRepository(
         val end = tail.indexOf(';').takeIf { it >= 0 } ?: tail.length
         val encoded = tail.substring(0, end)
         return runCatching {
-            val decoded = URLDecoder.decode(encoded, "UTF-8")
+            val decoded = Uri.decode(encoded)
             val obj = JSONObject(decoded)
             val bg = obj.optString("background_image").takeIf { it.startsWith("http") }
             val img = obj.optString("img").takeIf { it.startsWith("http") }
             val kp = obj.optDouble("kp_rating", 0.0)
             val vote = obj.optDouble("vote_average", 0.0)
             val ratingNum = if (kp > 0.5) kp else vote
-            val rating = if (ratingNum > 0.5) String.format("%.1f", ratingNum) else null
+            val rating = if (ratingNum > 0.5) String.format(java.util.Locale.US, "%.1f", ratingNum) else null
             val date = obj.optString("release_date").ifBlank { obj.optString("first_air_date") }
             val year = date.take(4).takeIf { it.length == 4 && it.all(Char::isDigit) }
-            val overview = obj.optString("overview").takeIf { it.isNotBlank() }
+            val overview = if (obj.isNull("overview")) null else obj.optString("overview").takeIf { it.isNotBlank() }
             LampaMeta(bg, img, rating, year, overview)
         }.getOrNull()
     }
@@ -285,9 +285,24 @@ class TvMediaRepository(
             }.getOrNull()
 
             if (parsed != null) {
-                parsed.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                val ok = runCatching { context.startActivity(parsed); true }.getOrDefault(false)
-                if (ok) return true
+                // Sanitize third-party TvProvider intent against internal component hijacking / URI grant escalation
+                parsed.selector = null
+                parsed.removeFlags(
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                        Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+                        Intent.FLAG_GRANT_PREFIX_URI_PERMISSION,
+                )
+                val targetPkg = parsed.component?.packageName ?: parsed.`package`
+                val pointsToSelf = targetPkg == context.packageName
+                if (!pointsToSelf) {
+                    if (targetPkg.isNullOrBlank() && card.packageName.isNotBlank()) {
+                        parsed.`package` = card.packageName
+                    }
+                    parsed.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    val ok = runCatching { context.startActivity(parsed); true }.getOrDefault(false)
+                    if (ok) return true
+                }
             }
         }
         // Fallback: open owning app

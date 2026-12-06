@@ -12,13 +12,16 @@ import org.json.JSONObject
  * Used exclusively inside Bento Control Center and Ambient Screensaver (keeping Home ultra-clean).
  */
 class WeatherRepository {
+    @Volatile
     private var cached: WeatherInfo? = null
+    @Volatile
     private var fetchedAt: Long = 0L
 
     suspend fun loadWeather(force: Boolean = false): WeatherInfo? = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
-        if (!force && cached != null && now - fetchedAt < 30 * 60 * 1000L) {
-            return@withContext cached
+        val snap = cached
+        if (!force && snap != null && now - fetchedAt < 30 * 60 * 1000L) {
+            return@withContext snap
         }
         val location = detectLocation() ?: return@withContext cached
         val weather = fetchOpenMeteo(location.first, location.second, location.third)
@@ -30,14 +33,20 @@ class WeatherRepository {
     }
 
     private fun detectLocation(): Triple<Double, Double, String>? {
-        val text = httpGet("https://ipwho.is/?lang=ru") ?: httpGet("http://ip-api.com/json/?lang=ru") ?: return null
-        return runCatching {
-            val obj = JSONObject(text)
-            val lat = obj.optDouble("latitude", obj.optDouble("lat", Double.NaN))
-            val lon = obj.optDouble("longitude", obj.optDouble("lon", Double.NaN))
-            val city = obj.optString("city").ifBlank { "Погода" }
-            if (lat.isNaN() || lon.isNaN()) null else Triple(lat, lon, city)
-        }.getOrNull()
+        val providers = listOf("https://ipwho.is/?lang=ru", "http://ip-api.com/json/?lang=ru")
+        for (url in providers) {
+            val text = httpGet(url) ?: continue
+            val parsed = runCatching {
+                val obj = JSONObject(text)
+                if (obj.has("success") && !obj.optBoolean("success", true)) return@runCatching null
+                val lat = obj.optDouble("latitude", obj.optDouble("lat", Double.NaN))
+                val lon = obj.optDouble("longitude", obj.optDouble("lon", Double.NaN))
+                val city = if (obj.isNull("city")) "Погода" else obj.optString("city").ifBlank { "Погода" }
+                if (lat.isNaN() || lon.isNaN()) null else Triple(lat, lon, city)
+            }.getOrNull()
+            if (parsed != null) return parsed
+        }
+        return null
     }
 
     private fun fetchOpenMeteo(lat: Double, lon: Double, city: String): WeatherInfo? {
