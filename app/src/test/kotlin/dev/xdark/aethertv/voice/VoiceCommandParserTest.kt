@@ -40,5 +40,35 @@ class VoiceCommandParserTest {
         typo as VoiceIntent.SearchCategory
         assertEquals(VoiceAppCategory.RUTUBE, typo.category)
         assertEquals("котиков", typo.query)
+
+        // Exact Russian ASR inflection "ютуби"
+        val ytInflection = VoiceCommandParser.parseCategoryIntentForTest("Найди на ютуби Little Big")
+        assertTrue(ytInflection is VoiceIntent.SearchCategory)
+        ytInflection as VoiceIntent.SearchCategory
+        assertEquals(VoiceAppCategory.YOUTUBE, ytInflection.category)
+        assertEquals("little big", ytInflection.query)
+
+        // 5-letter fuzzy ASR typo after context preposition ("на ютубэ")
+        val ytFuzzy = VoiceCommandParser.parseCategoryIntentForTest("Найди на ютубэ Little Big")
+        assertTrue(ytFuzzy is VoiceIntent.SearchCategory)
+        ytFuzzy as VoiceIntent.SearchCategory
+        assertEquals(VoiceAppCategory.YOUTUBE, ytFuzzy.category)
+        assertEquals("little big", ytFuzzy.query)
+    }
+
+    @Test
+    fun cleansInAppVoiceQuery() {
+        assertEquals(
+            "little big",
+            VoiceCommandParser.cleanInAppQuery("Найди Little Big", VoiceAppCategory.YOUTUBE),
+        )
+        assertEquals(
+            "little big",
+            VoiceCommandParser.cleanInAppQuery("Найди на ютуби Little Big", VoiceAppCategory.YOUTUBE),
+        )
+        assertEquals(
+            "дюна",
+            VoiceCommandParser.cleanInAppQuery("Включи фильм Дюна", VoiceAppCategory.LAMPA),
+        )
     }
 }

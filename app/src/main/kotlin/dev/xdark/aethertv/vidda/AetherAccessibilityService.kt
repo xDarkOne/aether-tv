@@ -376,7 +376,11 @@ class AetherAccessibilityService : AccessibilityService() {
         if (pkg.isBlank()) return
         if (cls.startsWith("android.widget.") || cls.startsWith("android.view.")) return
 
-        recentTracker.onWindowChanged(pkg)
+        // Translucent VoiceOverlayActivity must NOT overwrite the underlying foreground app
+        // so long-press Mic (MODE_IN_APP) still knows the real app on screen (e.g. TizenTube).
+        if (!(pkg == packageName && cls.endsWith("VoiceOverlayActivity"))) {
+            recentTracker.onWindowChanged(pkg)
+        }
 
         if (remoteServiceDisabledByUser) {
             resetKeyGestureState()
@@ -675,8 +679,40 @@ class AetherAccessibilityService : AccessibilityService() {
         return false
     }
 
+    private fun resolveForegroundPackage(): String? {
+        val activePkg = runCatching { rootInActiveWindow?.packageName?.toString() }.getOrNull()
+        if (!activePkg.isNullOrBlank() &&
+            activePkg != packageName &&
+            activePkg != "com.android.systemui" &&
+            !activePkg.contains("inputmethod") &&
+            !activePkg.contains("keyboard")
+        ) {
+            return activePkg
+        }
+
+        // Inspect live interactive application windows (ordered top-most first)
+        val appWinPkg = runCatching {
+            windows
+                ?.asSequence()
+                ?.filter { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION }
+                ?.sortedByDescending { it.layer }
+                ?.mapNotNull { w ->
+                    val root = w.root
+                    val p = root?.packageName?.toString()
+                    @Suppress("DEPRECATION")
+                    runCatching { root?.recycle() }
+                    p?.takeIf { it.isNotBlank() && it != "com.android.systemui" }
+                }
+                ?.firstOrNull { it != packageName }
+        }.getOrNull()
+        if (!appWinPkg.isNullOrBlank()) return appWinPkg
+
+        if (activePkg == packageName) return packageName
+        return recentTracker.foregroundPackage
+    }
+
     private fun launchVoiceOverlayAsync(mode: String) {
-        val fgPkg = recentTracker.foregroundPackage
+        val fgPkg = resolveForegroundPackage()
         voiceLaunchJob?.cancel()
         voiceLaunchJob = scope.launch {
             val hasEditable = if (::searchTypers.isInitialized) {

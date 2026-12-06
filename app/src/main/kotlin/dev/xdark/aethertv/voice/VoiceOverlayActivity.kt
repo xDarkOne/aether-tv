@@ -56,6 +56,7 @@ class VoiceOverlayActivity : Activity(), RecognitionListener {
     private var backInvokedCallback: OnBackInvokedCallback? = null
 
     private lateinit var siriOrb: SiriOrbView
+    private lateinit var headerTitleText: TextView
     private lateinit var titleText: TextView
     private lateinit var subtitleText: TextView
     private lateinit var engineBadge: TextView
@@ -105,6 +106,8 @@ class VoiceOverlayActivity : Activity(), RecognitionListener {
         mode = inIntent.getStringExtra(EXTRA_MODE) ?: MODE_COMMAND
         foregroundPkg = inIntent.getStringExtra(EXTRA_FOREGROUND_PKG)
         hasFocusedEditable = inIntent.getBooleanExtra(EXTRA_HAS_EDITABLE, false)
+        headerTitleText.text = headerForMode()
+        subtitleText.text = hintForMode()
 
         // Direct test / automation shortcut: `--es phrase "найди на ютубе трейлер дюны"`
         val testPhrase = inIntent.getStringExtra(EXTRA_PHRASE)?.trim()
@@ -403,10 +406,12 @@ class VoiceOverlayActivity : Activity(), RecognitionListener {
                 }
             }
             MODE_IN_APP -> {
+                val fgCat = VoiceAppRouter.categoryForPackage(foregroundPkg)
+                val cleanedQuery = VoiceCommandParser.cleanInAppQuery(primary, fgCat)
                 val plan = VoiceAppRouter.planInForegroundApp(
                     context = this,
                     foregroundPackage = foregroundPkg,
-                    query = primary,
+                    query = cleanedQuery,
                     hasFocusedEditableField = hasFocusedEditable,
                 )
                 executePlan(plan)
@@ -488,9 +493,12 @@ class VoiceOverlayActivity : Activity(), RecognitionListener {
     }
 
     private fun executeAfterFinish(delayMs: Long, action: () -> Unit) {
+        val postFinishHandler = Handler(Looper.getMainLooper())
         handler.postDelayed({
             finishCleanly()
-            action()
+            // Allow ActivityTaskManager to finish detaching the translucent overlay and restore
+            // the underlying app (e.g. TizenTube Cobalt) to resumed state before sending SINGLE_TOP.
+            postFinishHandler.postDelayed({ action() }, 120L)
         }, delayMs)
     }
 
@@ -525,6 +533,12 @@ class VoiceOverlayActivity : Activity(), RecognitionListener {
         finish()
         @Suppress("DEPRECATION")
         overridePendingTransition(0, 0)
+    }
+
+    private fun headerForMode(): String = when (mode) {
+        MODE_DICTATE -> "Aether Голосовой ввод"
+        MODE_IN_APP -> "Aether Поиск в приложении"
+        else -> "Aether Голосовой поиск"
     }
 
     private fun hintForMode(): String = when (mode) {
@@ -581,12 +595,8 @@ class VoiceOverlayActivity : Activity(), RecognitionListener {
             gravity = Gravity.CENTER_VERTICAL
         }
 
-        val headerTitle = TextView(this).apply {
-            text = when (mode) {
-                MODE_DICTATE -> "Aether Голосовой ввод"
-                MODE_IN_APP -> "Aether Поиск в приложении"
-                else -> "Aether Голосовой поиск"
-            }
+        headerTitleText = TextView(this).apply {
+            text = headerForMode()
             setTextColor(Color.parseColor("#B8FFFFFF"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
@@ -606,7 +616,7 @@ class VoiceOverlayActivity : Activity(), RecognitionListener {
                 setStroke(dp(1), Color.parseColor("#4430A0FF"))
             }
         }
-        topRow.addView(headerTitle)
+        topRow.addView(headerTitleText)
         topRow.addView(engineBadge)
 
         titleText = TextView(this).apply {

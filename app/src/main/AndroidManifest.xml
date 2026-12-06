@@ -113,6 +113,7 @@
             android:excludeFromRecents="true"
             android:exported="false"
             android:launchMode="singleTop"
+            android:taskAffinity="dev.xdark.aethertv.voice"
             android:theme="@style/Theme.AetherTV.VoiceOverlay" />
 
         <activity

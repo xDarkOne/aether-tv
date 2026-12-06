@@ -35,19 +35,25 @@ object VoiceCommandParser {
     // Known app aliases -> VoiceAppCategory
     private val categoryAliases: List<Pair<List<String>, VoiceAppCategory>> = listOf(
         listOf(
-            "ютуб", "ютубе", "ютуба", "ютюб", "ютюбе", "youtube", "you tube",
+            "ютуб", "ютубе", "ютуби", "ютуба", "ютубу", "ютубом",
+            "ютюб", "ютюбе", "ютюби", "ютьюб", "ютьюбе", "ютьюби",
+            "ютуп", "ютупе", "ютупи", "youtube", "you tube",
             "тайзентюб", "тайзен тюб", "тизентюб", "тизен тюб", "tizentube",
             "смарттюб", "смарт тюб", "smarttube", "smart tube",
         ) to VoiceAppCategory.YOUTUBE,
         listOf(
-            "рутуб", "рутубе", "рутуба", "рутьюб", "рутьюбе", "rutube", "ru tube",
-            "футуба", "футубе", "футубу", "футуб", "futuba",
+            "рутуб", "рутубе", "рутуби", "рутуба", "рутубу",
+            "рутюб", "рутюбе", "рутюби", "рутьюб", "рутьюбе", "рутьюби",
+            "rutube", "ru tube",
+            "футуба", "футубе", "футуби", "футубу", "футуб",
+            "футюб", "футюбе", "футюби", "futuba",
         ) to VoiceAppCategory.RUTUBE,
         listOf(
-            "лампа", "лампе", "лампу", "лампы", "lampa", "лампочка",
+            "лампа", "лампе", "лампи", "лампу", "лампы", "lampa", "лампочка",
         ) to VoiceAppCategory.LAMPA,
         listOf(
-            "кинопоиск", "кинопоиске", "кинопоиска", "kinopoisk", "кино поиск",
+            "кинопоиск", "кинопоиске", "кинопоиски", "кинопоиска", "кинопоиску",
+            "kinopoisk", "кино поиск",
         ) to VoiceAppCategory.KINOPOISK,
         listOf(
             "вк видео", "вквидео", "vk video", "vkvideo", "вконтакте", "в контакте", "вк", "vk",
@@ -260,7 +266,7 @@ object VoiceCommandParser {
             if (!hasContext) continue
             for ((aliases, cat) in categoryAliases) {
                 for (alias in aliases) {
-                    if (' ' in alias || alias.length < 6) continue
+                    if (' ' in alias || alias.length < 5) continue
                     val dist = levenshtein(tok, alias)
                     if (dist <= 1) {
                         return SpanMatch(cat, i, i + 1)
@@ -315,6 +321,23 @@ object VoiceCommandParser {
             }
         }
         return seen.entries.map { it.key to it.value }
+    }
+
+    /**
+     * Cleans an in-app voice search query (e.g. long-press Mic inside TizenTube):
+     * strips leading search verbs ("найди ...") and redundant mentions of the same foreground app
+     * ("найди на ютуби little big" -> "little big").
+     */
+    fun cleanInAppQuery(raw: String, foregroundCategory: VoiceAppCategory? = null): String {
+        val trimmed = raw.trim()
+        if (trimmed.isBlank()) return ""
+        if (foregroundCategory != null) {
+            val catIntent = parseCategoryIntent(trimmed)
+            if (catIntent is VoiceIntent.SearchCategory && catIntent.category == foregroundCategory) {
+                return catIntent.query
+            }
+        }
+        return stripSearchPrefix(trimmed).ifBlank { trimmed }
     }
 
     internal fun parseCategoryIntentForTest(raw: String): VoiceIntent? = parseCategoryIntent(raw)
