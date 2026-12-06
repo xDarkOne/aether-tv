@@ -71,6 +71,12 @@ object ViddaTelemetryHub {
         }
     }
 
+    internal fun clearCecVolume() {
+        _state.update {
+            if (it.cecVolume == null) it else it.copy(cecVolume = null, cecUpdatedAtMs = 0L)
+        }
+    }
+
     internal fun setStreamConnected(connected: Boolean) {
         _state.update { if (it.streamConnected == connected) it else it.copy(streamConnected = connected) }
     }
@@ -132,9 +138,13 @@ class ViddaCecThermalMonitor(
     // Stateful C2 Ultra CEC RxCmd parser (Report Audio Status = 0x7A -> first payload byte at line 2005)
     private var expectingAudioStatusPayload = false
 
-    /** True if HDMI ARC audio control has been observed recently (avoids double-stepping with onKeyEvent). */
+    /**
+     * True once HDMI ARC audio system (LA 5) has been observed in the current awake session
+     * (cleared on screen-off). Must NOT expire after 10 min of watching a movie without touching volume,
+     * otherwise onRemoteVolumeKey falls back to Android STREAM_MUSIC (pinned at 15) and corrupts OSD!
+     */
     val isArcActive: Boolean
-        get() = lastArcSeenAtMs > 0L && (System.currentTimeMillis() - lastArcSeenAtMs) < 600_000L
+        get() = lastArcSeenAtMs > 0L
 
     fun configure(cecVolumeEnabled: Boolean, thermalHudEnabled: Boolean) {
         val needStream = cecVolumeEnabled || thermalHudEnabled
@@ -174,6 +184,7 @@ class ViddaCecThermalMonitor(
         monitorJob?.cancel()
         monitorJob = null
         lastArcSeenAtMs = 0L
+        ViddaTelemetryHub.clearCecVolume()
         ViddaTelemetryHub.setStreamConnected(false)
     }
 
@@ -321,6 +332,11 @@ class ViddaCecThermalMonitor(
     }
 
     private fun parseCecLine(line: String) {
+        // Passive detection of connected HDMI ARC Audio System (LA:5) from Hisense runtime ping
+        if (line.contains("cec device LA:5 is alive", ignoreCase = true)) {
+            lastArcSeenAtMs = System.currentTimeMillis()
+            return
+        }
         // C2 Ultra format:
         // [Cec_process_rxcmd 1979][R]Src : 0X5, Dst : 0, Opcode=:  7A, <ReportAudioSts>
         // [Cec_process_rxcmd 1999]Receive tmsg From[0x5], To[0], OP[0x7a]!!!

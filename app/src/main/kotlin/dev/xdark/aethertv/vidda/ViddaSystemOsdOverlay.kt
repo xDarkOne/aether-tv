@@ -48,6 +48,8 @@ class ViddaSystemOsdOverlay(private val context: Context) {
     @Volatile
     private var displayedVolume: Int? = null
     @Volatile
+    private var displayedFromCec: Boolean = false
+    @Volatile
     private var displayedAtMs = 0L
     private val hideVolumeRunnable = Runnable { hideVolumePill() }
 
@@ -59,13 +61,19 @@ class ViddaSystemOsdOverlay(private val context: Context) {
     private var thermalAttached = false
     private var thermalPositionId: String = ThermalHudPosition.TOP_CENTER.id
 
-    fun showCecVolume(volume: Int, muted: Boolean, onlyIfVisibleOrDifferent: Boolean = false) {
+    fun showCecVolume(
+        volume: Int,
+        muted: Boolean,
+        onlyIfVisibleOrDifferent: Boolean = false,
+        fromCec: Boolean = true,
+    ) {
         if (destroyed) return
         val clamped = volume.coerceIn(0, 100)
         if (onlyIfVisibleOrDifferent && !volumeVisible && displayedVolume == clamped) {
             return
         }
         displayedVolume = clamped
+        displayedFromCec = fromCec
         displayedAtMs = System.currentTimeMillis()
         handler.post {
             if (destroyed) return@post
@@ -104,13 +112,13 @@ class ViddaSystemOsdOverlay(private val context: Context) {
         val snap = ViddaTelemetryHub.state.value
         val cecVol = snap.cecVolume
         val baseVol = when {
-            displayedVolume != null && (now - displayedAtMs) < 3_000L -> displayedVolume
-            cecVol != null && (now - snap.cecUpdatedAtMs) < 600_000L -> cecVol
+            displayedFromCec && displayedVolume != null && (now - displayedAtMs) < 3_000L -> displayedVolume
+            cecVol != null -> cecVol
             else -> null
         } ?: return
         val nextVol = (baseVol + delta).coerceIn(0, 100)
         ViddaTelemetryHub.updateCecAudio(nextVol, muted = false)
-        showCecVolume(nextVol, muted = false)
+        showCecVolume(nextVol, muted = false, fromCec = true)
     }
 
     /**
@@ -120,9 +128,8 @@ class ViddaSystemOsdOverlay(private val context: Context) {
         val now = System.currentTimeMillis()
         val snap = ViddaTelemetryHub.state.value
         val cecVol = snap.cecVolume
-        val hasFreshCec = cecVol != null && (now - snap.cecUpdatedAtMs) < 600_000L
-        if (hasFreshCec) {
-            val baseVol = if (displayedVolume != null && (now - displayedAtMs) < 3_000L) {
+        if (cecVol != null) {
+            val baseVol = if (displayedFromCec && displayedVolume != null && (now - displayedAtMs) < 3_000L) {
                 displayedVolume ?: cecVol
             } else {
                 cecVol
@@ -130,13 +137,13 @@ class ViddaSystemOsdOverlay(private val context: Context) {
             val nextVol = (baseVol + delta).coerceIn(0, 100)
             val nextMute = if (toggleMute) !snap.cecMuted else false
             ViddaTelemetryHub.updateCecAudio(nextVol, nextMute)
-            showCecVolume(nextVol, nextMute)
+            showCecVolume(nextVol, nextMute, fromCec = true)
         } else {
             val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
             val cur = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
             val pct = (((cur + delta).coerceIn(0, max) * 100f) / max).toInt()
             val muted = if (toggleMute) !audioManager.isStreamMute(AudioManager.STREAM_MUSIC) else false
-            showCecVolume(pct, muted)
+            showCecVolume(pct, muted, fromCec = false)
         }
     }
 
