@@ -82,6 +82,7 @@ fun AllAppsOverlay(
     blurredBackdrop: ImageBitmap?,
     rootWidthPx: Float,
     rootHeightPx: Float,
+    isObscuredByModal: Boolean = false,
     onLaunchApp: (LauncherApp) -> Unit,
     onToggleDockPin: (LauncherApp) -> Unit,
     onLongPressApp: (LauncherApp) -> Unit,
@@ -116,7 +117,7 @@ fun AllAppsOverlay(
     val firstFilterFocus = remember { FocusRequester() }
 
     LaunchedEffect(visible, filter, rows.isEmpty()) {
-        if (visible) {
+        if (visible && !isObscuredByModal) {
             if (rows.isNotEmpty()) {
                 listState.scrollToItem(0)
                 delay(40L)
@@ -126,6 +127,20 @@ fun AllAppsOverlay(
                 runCatching { firstFilterFocus.requestFocus() }
             }
         }
+    }
+
+    // Restore focus back into AllAppsOverlay when a modal (AppContextMenu / FolderPicker / Rename) closes
+    var wasObscured by remember { mutableStateOf(false) }
+    LaunchedEffect(visible, isObscuredByModal) {
+        if (visible && wasObscured && !isObscuredByModal) {
+            delay(50L)
+            if (rows.isNotEmpty()) {
+                runCatching { firstAppFocus.requestFocus() }
+            } else {
+                runCatching { firstFilterFocus.requestFocus() }
+            }
+        }
+        wasObscured = isObscuredByModal
     }
 
     AnimatedVisibility(
@@ -140,10 +155,13 @@ fun AllAppsOverlay(
                 .background(Color.Black.copy(alpha = 0.70f))
                 .focusGroup()
                 .focusProperties {
-                    canFocus = visible
-                    onExit = { cancelFocusChange() }
+                    canFocus = visible && !isObscuredByModal
+                    onExit = {
+                        if (!isObscuredByModal) cancelFocusChange()
+                    }
                 }
                 .onPreviewKeyEvent { ev ->
+                    if (isObscuredByModal) return@onPreviewKeyEvent false
                     val native = ev.nativeKeyEvent
                     if (native.action == AndroidKeyEvent.ACTION_DOWN &&
                         native.keyCode == AndroidKeyEvent.KEYCODE_BACK

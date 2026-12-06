@@ -2,10 +2,13 @@ package dev.xdark.aethertv.vidda
 
 import android.content.ComponentName
 import android.content.Context
+import android.media.AudioManager
 import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
+import android.os.SystemClock
+import android.view.KeyEvent
 import android.os.Handler
 import android.os.Looper
 import android.service.notification.NotificationListenerService
@@ -72,11 +75,21 @@ class NowPlayingMonitor(private val context: Context) {
     }.distinctUntilChanged()
 
     fun playPause() {
-        val ctrl = activeController() ?: return
-        if (ctrl.playbackState?.state == PlaybackState.STATE_PLAYING) {
-            ctrl.transportControls.pause()
-        } else {
-            ctrl.transportControls.play()
+        val ctrl = activeController()
+        if (ctrl != null) {
+            if (ctrl.playbackState?.state == PlaybackState.STATE_PLAYING) {
+                ctrl.transportControls.pause()
+            } else {
+                ctrl.transportControls.play()
+            }
+            return
+        }
+        // Fallback when Notification Listener isn't granted or player doesn't publish a MediaSession
+        val am = context.getSystemService(AudioManager::class.java) ?: return
+        val now = SystemClock.uptimeMillis()
+        runCatching {
+            am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, 0))
+            am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, 0))
         }
     }
 

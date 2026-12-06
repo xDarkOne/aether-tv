@@ -202,6 +202,7 @@ enum class RemoteAction(
     SCREENSAVER("screensaver", "Заставка Aerial 4K"),
     SLEEP_PROJECTOR("sleep_projector", "Выключить проектор"),
     CLOSE_ALL_APPS("close_all_apps", "Закрыть все приложения"),
+    PLAY_PAUSE("play_pause", "Плей / Пауза"),
     MUTE("mute", "Без звука (Mute)"),
     STOCK_LAUNCHER("stock_launcher", "Лаунчер VIDAA");
 

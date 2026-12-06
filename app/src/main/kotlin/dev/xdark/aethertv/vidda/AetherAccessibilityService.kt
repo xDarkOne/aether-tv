@@ -764,6 +764,9 @@ class AetherAccessibilityService : AccessibilityService() {
                     }
                 }
             }
+            RemoteAction.PLAY_PAUSE -> {
+                if (::nowPlayingMonitor.isInitialized) nowPlayingMonitor.playPause()
+            }
             RemoteAction.MUTE -> {
                 volumeController.toggleMute()
             }

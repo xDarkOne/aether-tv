@@ -718,6 +718,9 @@ fun HomeScreen(
             )
 
             // 4b. All Apps & Dock Picker Drawer (shows EVERY app including hidden & system!)
+            val allAppsObscured = state.contextMenuApp != null ||
+                state.folderPickerApp != null ||
+                state.renameAppTarget != null
             AllAppsOverlay(
                 mode = state.allAppsOverlayMode,
                 allApps = state.allApps,
@@ -726,6 +729,7 @@ fun HomeScreen(
                 blurredBackdrop = blurredBackdrop,
                 rootWidthPx = rootW,
                 rootHeightPx = rootH,
+                isObscuredByModal = allAppsObscured,
                 onLaunchApp = viewModel::launchApp,
                 onToggleDockPin = viewModel::toggleDockPin,
                 onLongPressApp = viewModel::openContextMenu,

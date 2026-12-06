@@ -76,6 +76,7 @@ private fun RemoteAction.iconGlyph(): String = when (this) {
     RemoteAction.SCREENSAVER -> "🌌"
     RemoteAction.SLEEP_PROJECTOR -> "⏻"
     RemoteAction.CLOSE_ALL_APPS -> "🧹"
+    RemoteAction.PLAY_PAUSE -> "⏯"
     RemoteAction.MUTE -> "🔇"
     RemoteAction.STOCK_LAUNCHER -> "📺"
 }
@@ -91,6 +92,7 @@ private fun RemoteAction.description(): String = when (this) {
     RemoteAction.SCREENSAVER -> "Запустить 4K-заставку Aerial / фото дня"
     RemoteAction.SLEEP_PROJECTOR -> "Сразу перевести проектор в спящий режим"
     RemoteAction.CLOSE_ALL_APPS -> "Принудительно закрыть все фоновые приложения"
+    RemoteAction.PLAY_PAUSE -> "Поставить на паузу или продолжить воспроизведение в любом плеере"
     RemoteAction.MUTE -> "Включить или выключить беззвучный режим"
     RemoteAction.STOCK_LAUNCHER -> "Открыть штатный лаунчер Hisense VIDAA"
 }

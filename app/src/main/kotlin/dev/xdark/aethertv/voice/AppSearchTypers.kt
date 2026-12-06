@@ -59,6 +59,7 @@ class AppSearchTypers(private val service: AccessibilityService) {
         if (token != activeTaskToken) return
         val node = findBestEditableNode()
         if (node != null) {
+            runCatching { node.performAction(AccessibilityNodeInfo.ACTION_FOCUS) }
             val args = Bundle().apply {
                 putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, query)
             }

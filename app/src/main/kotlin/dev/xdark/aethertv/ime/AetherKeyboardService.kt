@@ -20,6 +20,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.content.ContextCompat
 import dev.xdark.aethertv.vidda.RemoteBridge
+import dev.xdark.aethertv.voice.AppSearchTypers
 import dev.xdark.aethertv.voice.VoiceOverlayActivity
 import java.util.Locale
 
@@ -56,6 +57,7 @@ class AetherKeyboardService : InputMethodService() {
     private var waitingDictationSinceMs = 0L
     private var pendingDictatedText: String? = null
     private var pendingDictatedAtMs = 0L
+    private var swallowNextKeyUpCode: Int? = null
 
     private fun commitDictatedText(text: String): Boolean {
         val ic = currentInputConnection ?: return false
@@ -82,9 +84,22 @@ class AetherKeyboardService : InputMethodService() {
             if (text.isNotEmpty()) {
                 if (!commitDictatedText(text)) {
                     // InputConnection is temporarily detached while VoiceOverlayActivity finishes;
-                    // buffer text and commit as soon as onStartInputView() rebinds!
+                    // buffer text and commit as soon as onStartInputView() rebinds, with an
+                    // Accessibility fallback if the host app closed its IME on focus loss.
                     pendingDictatedText = text
                     pendingDictatedAtMs = now
+                    handler.postDelayed({
+                        val stillPending = pendingDictatedText
+                        if (stillPending == text) {
+                            pendingDictatedText = null
+                            RemoteBridge.sendVoiceRunTyper(
+                                this@AetherKeyboardService,
+                                AppSearchTypers.KIND_FOCUSED_FIELD,
+                                stillPending,
+                                submit = false,
+                            )
+                        }
+                    }, 650L)
                 }
             }
         }
@@ -257,12 +272,12 @@ class AetherKeyboardService : InputMethodService() {
                         okHeldOnBackspace = true
                         handler.removeCallbacks(backspaceClearRunnable)
                         handler.postDelayed(backspaceClearRunnable, 550L)
-                        activateKey(spec)
+                        activateKey(spec, keyCode)
                     } else if (event.repeatCount > 1) {
-                        activateKey(spec)
+                        activateKey(spec, keyCode)
                     }
                 } else if (event.repeatCount == 0) {
-                    activateKey(spec)
+                    activateKey(spec, keyCode)
                 }
                 true
             }
@@ -271,6 +286,7 @@ class AetherKeyboardService : InputMethodService() {
                 true
             }
             KeyEvent.KEYCODE_BACK -> {
+                swallowNextKeyUpCode = keyCode
                 requestHideSelf(0)
                 true
             }
@@ -279,6 +295,10 @@ class AetherKeyboardService : InputMethodService() {
     }
 
     override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        if (swallowNextKeyUpCode == keyCode) {
+            swallowNextKeyUpCode = null
+            return true
+        }
         if (!isInputViewShown) return super.onKeyUp(keyCode, event)
         return when (keyCode) {
             KeyEvent.KEYCODE_DPAD_LEFT,
@@ -323,7 +343,7 @@ class AetherKeyboardService : InputMethodService() {
         updateKeyVisuals(focusedRow, focusedCol)
     }
 
-    private fun activateKey(spec: KeySpec) {
+    private fun activateKey(spec: KeySpec, triggerKeyCode: Int = KeyEvent.KEYCODE_UNKNOWN) {
         when (val action = spec.code) {
             is KeyAction.CharKey -> {
                 val out = if (shiftOn && mode != LayoutMode.SYMBOLS) {
@@ -374,10 +394,18 @@ class AetherKeyboardService : InputMethodService() {
                     sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER)
                 }
                 if (imeActionId != EditorInfo.IME_ACTION_NEXT && imeActionId != EditorInfo.IME_ACTION_PREVIOUS) {
-                    requestHideSelf(0)
+                    // Swallow the matching KEYCODE_DPAD_CENTER/ENTER ACTION_UP so it never leaks
+                    // to the underlying app (which could click a Back/Home button and exit search!).
+                    if (triggerKeyCode != KeyEvent.KEYCODE_UNKNOWN) {
+                        swallowNextKeyUpCode = triggerKeyCode
+                    }
+                    handler.postDelayed({ requestHideSelf(0) }, 60L)
                 }
             }
             KeyAction.Hide -> {
+                if (triggerKeyCode != KeyEvent.KEYCODE_UNKNOWN) {
+                    swallowNextKeyUpCode = triggerKeyCode
+                }
                 requestHideSelf(0)
             }
         }
