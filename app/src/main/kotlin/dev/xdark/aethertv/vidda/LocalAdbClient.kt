@@ -118,7 +118,7 @@ class LocalAdbClient(private val context: Context) {
         return res is AdbShellResult.Ok
     }
 
-    private fun parseValidatedAccessibilityComponents(rawOutput: String): MutableList<String>? {
+    internal fun parseValidatedAccessibilityComponents(rawOutput: String): MutableList<String>? {
         val trimmed = rawOutput.trim()
         if (trimmed.isBlank() || trimmed == "null") return mutableListOf()
         val parts = trimmed.split(':').map { it.trim() }.filter { it.isNotBlank() }

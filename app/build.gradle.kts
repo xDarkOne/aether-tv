@@ -12,8 +12,8 @@ android {
         applicationId = "dev.xdark.aethertv"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 12
-        versionName = "1.1.1"
+        versionCode = 13
+        versionName = "1.2.0"
         ndk {
             abiFilters += "arm64-v8a"
         }
@@ -62,4 +62,5 @@ dependencies {
     implementation(libs.vosk.android) {
         exclude(group = "net.java.dev.jna", module = "jna")
     }
+    testImplementation("junit:junit:4.13.2")
 }

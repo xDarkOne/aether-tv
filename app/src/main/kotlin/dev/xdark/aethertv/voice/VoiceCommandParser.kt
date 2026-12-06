@@ -317,8 +317,10 @@ object VoiceCommandParser {
         return seen.entries.map { it.key to it.value }
     }
 
+    internal fun parseCategoryIntentForTest(raw: String): VoiceIntent? = parseCategoryIntent(raw)
+
     private fun normalize(s: String): String = s
-        .lowercase(Locale("ru"))
+        .lowercase(Locale.forLanguageTag("ru"))
         .replace('ё', 'е')
         .replace(Regex("[^a-zа-я0-9 ]+"), " ")
         .replace(Regex("\\s+"), " ")
