@@ -484,7 +484,7 @@ fun HomeScreen(
                     .fillMaxSize()
                     .focusProperties {
                         canFocus = !state.hasAnyModalOpen
-                        enter = { if (state.hasAnyModalOpen) FocusRequester.Cancel else FocusRequester.Default }
+                        onEnter = { if (state.hasAnyModalOpen) cancelFocusChange() }
                     },
             ) {
                 CompositionLocalProvider(LocalBringIntoViewSpec provides tvOsBringIntoView) {

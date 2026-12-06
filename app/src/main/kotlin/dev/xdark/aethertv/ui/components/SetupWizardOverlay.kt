@@ -142,6 +142,7 @@ fun SetupWizardOverlay(
         var stepIndex by remember { mutableIntStateOf(0) }
         val step = SetupStep.entries[stepIndex]
         val primaryBtnFocus = remember { FocusRequester() }
+        val voiceApkBtnFocus = remember { FocusRequester() }
         val secondaryBtnFocus = remember { FocusRequester() }
         val nextBtnFocus = remember { FocusRequester() }
         val hasAppMicPerm = remember(visible, stepIndex, voiceServiceStatus) {
@@ -172,11 +173,12 @@ fun SetupWizardOverlay(
                 .background(Color.Black.copy(alpha = 0.86f))
                 .focusGroup()
                 .focusProperties {
-                    exit = { FocusRequester.Cancel }
+                    canFocus = visible
+                    onExit = { cancelFocusChange() }
                 }
                 .onPreviewKeyEvent { ev ->
                     val native = ev.nativeKeyEvent
-                    if (native.action == AndroidKeyEvent.ACTION_UP &&
+                    if (native.action == AndroidKeyEvent.ACTION_DOWN &&
                         (native.keyCode == AndroidKeyEvent.KEYCODE_BACK || native.keyCode == AndroidKeyEvent.KEYCODE_ESCAPE)
                     ) {
                         if (stepIndex > 0) {
@@ -508,7 +510,7 @@ fun SetupWizardOverlay(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .focusRequester(primaryBtnFocus)
-                                                    .focusProperties { down = nextBtnFocus },
+                                                    .focusProperties { down = voiceApkBtnFocus },
                                                 onClick = onRequestMicPermission,
                                             )
                                         }
@@ -522,6 +524,7 @@ fun SetupWizardOverlay(
                                                 accent = hasAppMicPerm && !gvsReady,
                                                 modifier = Modifier
                                                     .weight(1f)
+                                                    .focusRequester(voiceApkBtnFocus)
                                                     .then(if (hasAppMicPerm) Modifier.focusRequester(primaryBtnFocus) else Modifier)
                                                     .focusProperties {
                                                         right = secondaryBtnFocus
@@ -537,7 +540,7 @@ fun SetupWizardOverlay(
                                                     .weight(1f)
                                                     .focusRequester(secondaryBtnFocus)
                                                     .focusProperties {
-                                                        left = primaryBtnFocus
+                                                        left = voiceApkBtnFocus
                                                         down = nextBtnFocus
                                                     },
                                                 onClick = onDownloadVoskModel,

@@ -112,11 +112,19 @@ fun AllAppsOverlay(
     }
 
     val rows = remember(displayedApps) { displayedApps.chunked(5) }
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val firstFilterFocus = remember { FocusRequester() }
 
-    LaunchedEffect(visible, filter) {
-        if (visible && rows.isNotEmpty()) {
-            delay(40L)
-            runCatching { firstAppFocus.requestFocus() }
+    LaunchedEffect(visible, filter, rows.isEmpty()) {
+        if (visible) {
+            if (rows.isNotEmpty()) {
+                listState.scrollToItem(0)
+                delay(40L)
+                runCatching { firstAppFocus.requestFocus() }
+            } else {
+                delay(40L)
+                runCatching { firstFilterFocus.requestFocus() }
+            }
         }
     }
 
@@ -202,6 +210,7 @@ fun AllAppsOverlay(
                                     label = "Все (${allApps.size})",
                                     selected = filter == AllAppsFilter.ALL,
                                     onClick = { filter = AllAppsFilter.ALL },
+                                    modifier = Modifier.focusRequester(firstFilterFocus),
                                 )
                                 FilterGlassChip(
                                     label = "Скрытые ($hiddenOrSystemCount)",
@@ -242,13 +251,14 @@ fun AllAppsOverlay(
                             }
                         } else {
                             LazyColumn(
+                                state = listState,
                                 contentPadding = PaddingValues(vertical = 8.dp, horizontal = 6.dp),
                                 verticalArrangement = Arrangement.spacedBy(20.dp),
                                 modifier = Modifier.fillMaxSize(),
                             ) {
                                 itemsIndexed(
                                     items = rows,
-                                    key = { idx, row -> "all_${filter.name}_${idx}_${row.first().packageName}" },
+                                    key = { idx, _ -> "all_${filter.name}_$idx" },
                                 ) { rowIdx, rowApps ->
                                     Row(
                                         horizontalArrangement = Arrangement.spacedBy(18.dp),
@@ -438,6 +448,7 @@ private fun FilterGlassChip(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     var focused by remember { mutableStateOf(false) }
     var sawDown by remember { mutableStateOf(false) }
@@ -464,7 +475,7 @@ private fun FilterGlassChip(
 
     Box(
         contentAlignment = Alignment.Center,
-        modifier = Modifier
+        modifier = modifier
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale

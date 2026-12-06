@@ -1590,6 +1590,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 renameAppTarget = null,
                 isScreensaverOpen = false,
                 isCapturingRemoteKey = false,
+                movingAppPackage = null,
+                movingFolderId = null,
                 focusedInTopShelf = false,
                 focusedInDock = true,
                 homeReturnToken = it.homeReturnToken + 1,
@@ -1881,8 +1883,10 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 .onSuccess { restored ->
                     prefs = restored
                     soundEngine.enabled = prefs.focusSoundsEnabled
-                    rawApps = appRepo.loadApps(includeNoiseArtwork = prefs.showSystemNoise)
+                    rawApps = appRepo.loadApps(includeNoiseArtwork = true)
                     rebuildAppLists()
+                    refreshInputs()
+                    RemoteBridge.sendReloadPrefs(getApplication())
                     resetIdleTimer()
                     showToast("Настройки восстановлены")
                 }

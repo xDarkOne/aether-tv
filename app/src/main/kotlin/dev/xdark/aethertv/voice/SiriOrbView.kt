@@ -134,7 +134,16 @@ class SiriOrbView(context: Context) : View(context) {
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        if (!animator.isRunning) animator.start()
+        if (windowVisibility == VISIBLE && !animator.isRunning) animator.start()
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        if (visibility == VISIBLE) {
+            if (isAttachedToWindow && !animator.isRunning) animator.start()
+        } else {
+            if (animator.isRunning) animator.cancel()
+        }
     }
 
     override fun onDetachedFromWindow() {

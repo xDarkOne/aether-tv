@@ -76,9 +76,24 @@ fun AerialPickerOverlay(
 ) {
     val context = LocalContext.current
     val firstFocus = remember { FocusRequester() }
+    var cachedUris by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    LaunchedEffect(visible, videos) {
+        if (visible) {
+            cachedUris = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                videos.asSequence()
+                    .filter { AerialVideoCache.isCached(context, it.uri) }
+                    .map { it.uri }
+                    .toSet()
+            }
+        }
+    }
 
     LaunchedEffect(visible) {
-        if (visible) runCatching { firstFocus.requestFocus() }
+        if (visible) {
+            kotlinx.coroutines.delay(40L)
+            runCatching { firstFocus.requestFocus() }
+        }
     }
 
     AnimatedVisibility(
@@ -146,9 +161,7 @@ fun AerialPickerOverlay(
                     ) {
                         itemsIndexed(videos, key = { _, v -> v.id }) { _, video ->
                             val isSelected = video.id == activeVideoId
-                            val cached = remember(video.uri, visible) {
-                                AerialVideoCache.isCached(context, video.uri)
-                            }
+                            val cached = video.uri in cachedUris
                             val badge = when {
                                 isSelected && cached -> "Активно · Кэш ✓"
                                 isSelected -> "Активно ✓"

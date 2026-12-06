@@ -346,7 +346,7 @@ fun TvOsMediaRowSection(
         }
 
         LazyRow(
-            contentPadding = PaddingValues(horizontal = TvOsTokens.ScreenHorizontalPadding),
+            contentPadding = PaddingValues(horizontal = TvOsTokens.ScreenHorizontalPadding, vertical = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(16.dp),
             modifier = Modifier.fillMaxWidth(),
         ) {

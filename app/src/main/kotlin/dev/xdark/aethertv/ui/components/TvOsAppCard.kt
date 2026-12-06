@@ -195,7 +195,7 @@ fun TvOsAppCard(
         verticalArrangement = Arrangement.Top,
         modifier = modifier
             .width(cardWidth)
-            .zIndex(if (isFocused) 10f else 0f)
+            .zIndex(if (isFocused || isMoving) 10f else 0f)
             .onFocusChanged { state ->
                 isFocused = state.isFocused
                 if (!state.isFocused) {

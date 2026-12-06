@@ -198,13 +198,26 @@ private fun QuickSearchOverlayContent(
         }
     }
 
+    var pendingFocusSearchPill by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isEditingQuery, pendingFocusSearchPill) {
+        if (!isEditingQuery && pendingFocusSearchPill) {
+            pendingFocusSearchPill = false
+            kotlinx.coroutines.delay(35L)
+            runCatching { searchPillFocus.requestFocus() }
+        }
+    }
+
     fun jumpToResults(): Boolean {
         isEditingQuery = false
         keyboardController?.hide()
         return when {
             matchedApps.isNotEmpty() -> runCatching { firstAppFocus.requestFocus() }.isSuccess
             matchedMedia.isNotEmpty() -> runCatching { firstMediaFocus.requestFocus() }.isSuccess
-            else -> runCatching { searchPillFocus.requestFocus() }.isSuccess
+            else -> {
+                pendingFocusSearchPill = true
+                true
+            }
         }
     }
 
@@ -214,13 +227,13 @@ private fun QuickSearchOverlayContent(
             .background(Color.Black.copy(alpha = 0.74f))
             .onPreviewKeyEvent { ev ->
                 val native = ev.nativeKeyEvent
-                if (native.action == AndroidKeyEvent.ACTION_UP &&
+                if (native.action == AndroidKeyEvent.ACTION_DOWN &&
                     (native.keyCode == AndroidKeyEvent.KEYCODE_BACK || native.keyCode == AndroidKeyEvent.KEYCODE_ESCAPE)
                 ) {
                     if (isEditingQuery) {
                         isEditingQuery = false
                         keyboardController?.hide()
-                        runCatching { searchPillFocus.requestFocus() }
+                        pendingFocusSearchPill = true
                     } else {
                         keyboardController?.hide()
                         onDismiss()

@@ -29,11 +29,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -170,13 +172,14 @@ fun ControlCenterOverlay(
     onDismiss: () -> Unit,
 ) {
     var page by remember(visible) { mutableStateOf(CcPage.MAIN) }
-    var focusPageBodyToken by remember(visible) { mutableStateOf(0) }
+    var focusPageBodyToken by remember(visible) { mutableIntStateOf(0) }
     val firstFocus = remember { FocusRequester() }
     val hdmiFirstFocus = remember { FocusRequester() }
     val settingsFirstFocus = remember { FocusRequester() }
 
-    LaunchedEffect(visible, focusPageBodyToken, page) {
+    LaunchedEffect(visible, focusPageBodyToken) {
         if (visible) {
+            delay(40L)
             when (page) {
                 CcPage.MAIN -> runCatching { firstFocus.requestFocus() }
                 CcPage.HDMI -> runCatching { hdmiFirstFocus.requestFocus() }
@@ -188,8 +191,8 @@ fun ControlCenterOverlay(
     fun switchToPage(target: CcPage, focusBody: Boolean = true) {
         if (page != target) {
             page = target
-            if (focusBody) focusPageBodyToken++
         }
+        if (focusBody) focusPageBodyToken++
     }
 
     val activeHdmiSummary = remember(inputs) {
@@ -224,7 +227,8 @@ fun ControlCenterOverlay(
                 .background(drawerScrim)
                 .focusGroup()
                 .focusProperties {
-                    exit = { FocusRequester.Cancel }
+                    canFocus = visible
+                    onExit = { cancelFocusChange() }
                 }
                 .onPreviewKeyEvent { ev ->
                     val native = ev.nativeKeyEvent
@@ -232,7 +236,7 @@ fun ControlCenterOverlay(
                         when (native.keyCode) {
                             AndroidKeyEvent.KEYCODE_BACK -> {
                                 if (page != CcPage.MAIN) {
-                                    page = CcPage.MAIN
+                                    switchToPage(CcPage.MAIN, focusBody = true)
                                 } else {
                                     onDismiss()
                                 }
@@ -769,27 +773,36 @@ fun ControlCenterOverlay(
                                         style = TvOsTypography.SectionHeader.copy(fontSize = 13.sp),
                                         modifier = Modifier.padding(start = 4.dp, bottom = 2.dp),
                                     )
-                                    inputs.forEachIndexed { idx, input ->
-                                        HdmiGlassRow(
-                                            input = input,
-                                            blurredBackdrop = blurredBackdrop,
-                                            rootWidthPx = rootWidthPx,
-                                            rootHeightPx = rootHeightPx,
-                                            onClick = { onSelectInput(input) },
-                                            onLongPress = { onLongPressInput(input) },
-                                            modifier = if (idx == 0) Modifier.focusRequester(hdmiFirstFocus) else Modifier,
-                                        )
+                                    LazyColumn(
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(max = 326.dp),
+                                    ) {
+                                        itemsIndexed(inputs, key = { _, input -> input.id }) { idx, input ->
+                                            HdmiGlassRow(
+                                                input = input,
+                                                blurredBackdrop = blurredBackdrop,
+                                                rootWidthPx = rootWidthPx,
+                                                rootHeightPx = rootHeightPx,
+                                                onClick = { onSelectInput(input) },
+                                                onLongPress = { onLongPressInput(input) },
+                                                modifier = if (idx == 0) Modifier.focusRequester(hdmiFirstFocus) else Modifier,
+                                            )
+                                        }
+                                        item(key = "hide_empty_hdmi") {
+                                            SettingsGlassRow(
+                                                title = "Скрывать пустые HDMI",
+                                                value = if (hideEmptyInputs) "Вкл" else "Выкл",
+                                                active = hideEmptyInputs,
+                                                blurredBackdrop = blurredBackdrop,
+                                                rootWidthPx = rootWidthPx,
+                                                rootHeightPx = rootHeightPx,
+                                                onClick = onToggleHideEmptyInputs,
+                                                modifier = if (inputs.isEmpty()) Modifier.focusRequester(hdmiFirstFocus) else Modifier,
+                                            )
+                                        }
                                     }
-                                    SettingsGlassRow(
-                                        title = "Скрывать пустые HDMI",
-                                        value = if (hideEmptyInputs) "Вкл" else "Выкл",
-                                        active = hideEmptyInputs,
-                                        blurredBackdrop = blurredBackdrop,
-                                        rootWidthPx = rootWidthPx,
-                                        rootHeightPx = rootHeightPx,
-                                        onClick = onToggleHideEmptyInputs,
-                                        modifier = if (inputs.isEmpty()) Modifier.focusRequester(hdmiFirstFocus) else Modifier,
-                                    )
                                     Text(
                                         text = "Долгое OK на входе — переименовать / скрыть",
                                         color = TvOsColors.TextSecondary.copy(alpha = 0.72f),
