@@ -410,7 +410,10 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private fun computeRemainingSleepMinutes(): Int? {
         val endsAt = remoteSleepEndsAtMs
         val now = System.currentTimeMillis()
-        if (endsAt <= now) return null
+        if (endsAt <= now) {
+            remoteSleepEndsAtMs = 0L
+            return null
+        }
         return ((endsAt - now + 59_999L) / 60_000L).toInt().coerceAtLeast(1)
     }
 
@@ -500,7 +503,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 val a11y = RemoteBridge.isAccessibilityEnabledInSystem(getApplication())
                 val remSleep = computeRemainingSleepMinutes()
                 _state.update { cur ->
-                    val nextSleep = remSleep ?: cur.sleepTimerMinutes?.takeIf { remoteSleepEndsAtMs > 0L }
+                    val nextSleep = remSleep ?: cur.sleepTimerMinutes?.takeIf { sleepTimerJob?.isActive == true }
                     if (cur.timeText == nextTime &&
                         cur.shortDateText == nextShortDate &&
                         cur.fullDateText == nextFullDate &&
@@ -717,7 +720,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             if (result.adbStatus == AdbStatus.CONNECTED) {
                 val pkg = getApplication<Application>().packageName
                 localAdb.enableNotificationListener(pkg, AetherNotificationListener::class.java.name)
-                if (!a11yRunning) {
+                if (!a11yRunning && !prefs.remoteServiceDisabledByUser) {
                     localAdb.enableAccessibilityService(pkg, AetherAccessibilityService::class.java.name)
                 }
                 refreshSystemImeStatus()
@@ -1680,6 +1683,13 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         savePrefsAndNotifyRemote()
     }
 
+    fun cancelCustomKeyCapture() {
+        if (_state.value.isCapturingRemoteKey) {
+            _state.update { it.copy(isCapturingRemoteKey = false) }
+            RemoteBridge.sendStopKeyCapture(getApplication())
+        }
+    }
+
     fun startCustomKeyCapture() {
         if (!RemoteBridge.isAccessibilityEnabledInSystem(getApplication())) {
             showToast("Сначала включите «Пульт Vidda»")
@@ -1913,7 +1923,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
         prefs = prefs.copy(excludedKeyPackages = nextSet)
         _state.update { it.copy(excludedKeyPackages = nextSet) }
-        viewModelScope.launch { prefsStore.save(prefs) }
+        savePrefsAndNotifyRemote()
     }
 
     // --- App Organization ---
@@ -2149,6 +2159,10 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             .map { f -> f.copy(packages = f.packages.filterNot { it == app.packageName }) }
             .filter { it.packages.isNotEmpty() }
         prefs = prefs.copy(folders = nextFolders)
+        val openId = _state.value.openFolderId
+        if (openId != null && nextFolders.none { it.id == openId }) {
+            _state.update { it.copy(openFolderId = null) }
+        }
         rebuildAppLists()
         viewModelScope.launch { prefsStore.save(prefs) }
     }

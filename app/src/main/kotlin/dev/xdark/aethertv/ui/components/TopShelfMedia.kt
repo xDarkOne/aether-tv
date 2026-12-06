@@ -35,12 +35,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -267,13 +269,16 @@ fun TopShelfMediaDeck(
         val cardWidth = if (usePortrait) 92.dp else 166.dp
         val cardHeight = if (usePortrait) 132.dp else 94.dp
 
+        @OptIn(ExperimentalComposeUiApi::class)
         LazyRow(
             contentPadding = PaddingValues(horizontal = TvOsTokens.ScreenHorizontalPadding),
             horizontalArrangement = Arrangement.spacedBy(14.dp),
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(cardHeight + 18.dp),
+                .height(cardHeight + 18.dp)
+                .focusRequester(topShelfFocusRequester)
+                .focusRestorer(),
         ) {
             val deckItems = items.take(12)
             itemsIndexed(deckItems, key = { _, item -> item.id }) { idx, item ->
@@ -283,7 +288,6 @@ fun TopShelfMediaDeck(
                     height = cardHeight,
                     showTitleBelow = false,
                     modifier = Modifier
-                        .then(if (idx == 0) Modifier.focusRequester(topShelfFocusRequester) else Modifier)
                         .focusProperties {
                             down = dockFocusRequester
                             if (idx == 0) left = FocusRequester.Cancel

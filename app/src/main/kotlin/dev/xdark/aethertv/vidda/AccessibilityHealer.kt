@@ -5,12 +5,16 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.provider.Settings
 import java.io.File
+import java.io.RandomAccessFile
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 /**
@@ -27,15 +31,33 @@ import org.json.JSONObject
 object AccessibilityHealer {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val healing = AtomicBoolean(false)
+    private val processMutex = Mutex()
 
     private const val VOICE_SERVICE_PKG = "org.vidda.googlevoicesearch"
+    private const val HEAL_LOCK_FILE = "aether_a11y_heal.lock"
 
     fun isDisabledByUser(context: Context): Boolean = runCatching {
         val f = File(context.applicationContext.filesDir, "aether_prefs.json")
         if (!f.isFile) false else JSONObject(f.readText()).optBoolean("remoteServiceDisabledByUser", false)
     }.getOrDefault(false)
 
-    suspend fun disableOnlySelf(context: Context): Boolean {
+    private suspend fun <T> withCrossProcessLock(context: Context, block: suspend () -> T): T =
+        processMutex.withLock {
+            withContext(Dispatchers.IO) {
+                val lockFile = File(context.applicationContext.filesDir, HEAL_LOCK_FILE)
+                lockFile.parentFile?.mkdirs()
+                RandomAccessFile(lockFile, "rw").use { raf ->
+                    val fileLock = runCatching { raf.channel.lock() }.getOrNull()
+                    try {
+                        block()
+                    } finally {
+                        runCatching { fileLock?.release() }
+                    }
+                }
+            }
+        }
+
+    suspend fun disableOnlySelf(context: Context): Boolean = withCrossProcessLock(context) {
         val appCtx = context.applicationContext
         AetherHealJob.cancelAll(appCtx)
         val myComponent = "${appCtx.packageName}/${AetherAccessibilityService::class.java.name}"
@@ -55,9 +77,9 @@ object AccessibilityHealer {
                 }
                 true
             }.getOrDefault(false)
-            if (ok) return true
+            if (ok) return@withCrossProcessLock true
         }
-        return LocalAdbClient(appCtx).disableAccessibilityService(
+        LocalAdbClient(appCtx).disableAccessibilityService(
             packageName = appCtx.packageName,
             serviceClassName = AetherAccessibilityService::class.java.name,
         )
@@ -65,10 +87,10 @@ object AccessibilityHealer {
 
     fun ensureRunningAsync(context: Context, delayMs: Long = 0L) {
         val appCtx = context.applicationContext
-        if (isDisabledByUser(appCtx)) return
         if (!healing.compareAndSet(false, true)) return
         scope.launch {
             try {
+                if (isDisabledByUser(appCtx)) return@launch
                 if (delayMs > 0L) delay(delayMs)
                 ensureRunningSuspend(appCtx)
             } finally {
@@ -77,17 +99,17 @@ object AccessibilityHealer {
         }
     }
 
-    suspend fun ensureRunningSuspend(context: Context, force: Boolean = false): Boolean {
+    suspend fun ensureRunningSuspend(context: Context, force: Boolean = false): Boolean = withCrossProcessLock(context) {
         val appCtx = context.applicationContext
         if (!force && isDisabledByUser(appCtx)) {
             AetherHealJob.cancelAll(appCtx)
-            return false
+            return@withCrossProcessLock false
         }
         val myComponent = "${appCtx.packageName}/${AetherAccessibilityService::class.java.name}"
 
-        // Already bound & running in system -> just make sure permissions are bootstrapped
+        // Already bound & running in system -> nothing to toggle
         if (RemoteBridge.isAccessibilityEnabledInSystem(appCtx)) {
-            return true
+            return@withCrossProcessLock true
         }
 
         // Tier 1: Zero-ADB direct Settings.Secure heal (works immediately on cold/hard boot & STR wake)
@@ -96,7 +118,7 @@ object AccessibilityHealer {
         if (hasWriteSecure && healDirectly(appCtx, myComponent)) {
             delay(500L)
             if (RemoteBridge.isAccessibilityEnabledInSystem(appCtx)) {
-                return true
+                return@withCrossProcessLock true
             }
         }
 
@@ -112,7 +134,7 @@ object AccessibilityHealer {
             adb.enableNotificationListener(appCtx.packageName, AetherNotificationListener::class.java.name)
             grantVoiceServiceAudioIfInstalled(appCtx, adb)
         }
-        return enabled || RemoteBridge.isAccessibilityEnabledInSystem(appCtx)
+        enabled || RemoteBridge.isAccessibilityEnabledInSystem(appCtx)
     }
 
     fun bootstrapPermissionsViaAdbAsync(context: Context) {
@@ -141,14 +163,13 @@ object AccessibilityHealer {
     private suspend fun healDirectly(context: Context, myComponent: String): Boolean {
         val cr = context.contentResolver
         return runCatching {
+            val myShort = "${context.packageName}/.vidda.AetherAccessibilityService"
             val current = Settings.Secure.getString(cr, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
                 .orEmpty()
             val parts = current.split(':')
                 .map { it.trim() }
                 .filter { it.isNotBlank() }
-                .toMutableList()
 
-            val myShort = "${context.packageName}/.vidda.AetherAccessibilityService"
             val alreadyListed = parts.any { it == myComponent || it == myShort }
 
             // If Hisense killed our :remote process during STR sleep while the Secure string still
@@ -164,7 +185,13 @@ object AccessibilityHealer {
                 delay(180L)
             }
 
-            val finalList = parts.filterNot { it == myComponent || it == myShort }.toMutableList()
+            // Re-read AFTER delay so any concurrent boot activation (e.g. ViddaCecFix) is NEVER overwritten!
+            val fresh = Settings.Secure.getString(cr, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
+                .orEmpty()
+            val finalList = fresh.split(':')
+                .map { it.trim() }
+                .filter { it.isNotBlank() && it != myComponent && it != myShort }
+                .toMutableList()
             finalList.add(myComponent)
             Settings.Secure.putString(
                 cr,

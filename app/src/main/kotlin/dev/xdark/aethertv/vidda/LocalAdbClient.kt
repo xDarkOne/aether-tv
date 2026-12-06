@@ -1,16 +1,20 @@
 package dev.xdark.aethertv.vidda
 
 import android.content.Context
+import android.os.SystemClock
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.DataInputStream
+import java.io.EOFException
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.io.RandomAccessFile
 import java.math.BigInteger
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.KeyFactory
@@ -21,7 +25,9 @@ import java.security.interfaces.RSAPublicKey
 import java.security.spec.PKCS8EncodedKeySpec
 import java.security.spec.X509EncodedKeySpec
 import java.util.Base64
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -57,6 +63,10 @@ class LocalAdbClient(private val context: Context) {
 
     fun getPublicKeyString(): String = String(key().publicKeyLine(KEY_NAME), Charsets.US_ASCII).trimEnd('\u0000')
 
+    fun getCachedPublicKeyString(): String? = cachedKey?.let {
+        String(it.publicKeyLine(KEY_NAME), Charsets.US_ASCII).trimEnd('\u0000')
+    }
+
     suspend fun shell(
         command: String,
         offerKey: Boolean = false,
@@ -75,6 +85,8 @@ class LocalAdbClient(private val context: Context) {
                 conn.use {
                     AdbShellResult.Ok(it.shell(command, timeoutMillis))
                 }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (_: IOException) {
                 AdbShellResult.Unavailable
             } catch (_: Throwable) {
@@ -97,25 +109,54 @@ class LocalAdbClient(private val context: Context) {
 
     suspend fun enableNotificationListener(packageName: String, serviceClassName: String): Boolean {
         val component = "$packageName/$serviceClassName"
+        if (!COMPONENT_REGEX.matches(component)) return false
         val res = shell(
-            "cmd notification allow_listener $component",
+            "cmd notification allow_listener '$component'",
             offerKey = false,
             timeoutMillis = 3_000,
         )
         return res is AdbShellResult.Ok
     }
 
+    private fun parseValidatedAccessibilityComponents(rawOutput: String): MutableList<String>? {
+        val trimmed = rawOutput.trim()
+        if (trimmed.isBlank() || trimmed == "null") return mutableListOf()
+        val parts = trimmed.split(':').map { it.trim() }.filter { it.isNotBlank() }
+        // If SettingsProvider returned an error string (e.g. "Can't find service"), abort rather than wiping ViddaCecFix!
+        if (parts.any { !COMPONENT_REGEX.matches(it) }) return null
+        return parts.toMutableList()
+    }
+
     suspend fun enableAccessibilityService(packageName: String, serviceClassName: String): Boolean {
-        val component = "$packageName/$serviceClassName"
+        val full = "$packageName/$serviceClassName"
+        if (!COMPONENT_REGEX.matches(full)) return false
+        val short = "$packageName/.${serviceClassName.removePrefix("$packageName.")}"
         val existing = when (val cur = shell("settings get secure enabled_accessibility_services", false, 3_000)) {
-            is AdbShellResult.Ok -> cur.output.trim().takeUnless { it == "null" || it.isBlank() }.orEmpty()
+            is AdbShellResult.Ok -> cur.output
             else -> return false
         }
-        val parts = existing.split(':').filter { it.isNotBlank() }.toMutableList()
-        if (component !in parts) parts.add(component)
-        val joined = parts.joinToString(":")
-        shell("settings put secure accessibility_enabled 0", false, 2_000)
-        val r1 = shell("settings put secure enabled_accessibility_services '$joined'", false, 3_000)
+        val parts = parseValidatedAccessibilityComponents(existing) ?: return false
+        val alreadyListed = parts.any { it == full || it == short }
+        val withoutMe = parts.filterNot { it == full || it == short }
+
+        // Never toggle global accessibility_enabled=0 (would disrupt ViddaCecFix).
+        // If our component is already listed while unbound, toggle ONLY our own entry off->on.
+        if (alreadyListed) {
+            shell("settings put secure enabled_accessibility_services '${withoutMe.joinToString(":")}'", false, 3_000)
+            delay(180L)
+            val fresh = when (val cur2 = shell("settings get secure enabled_accessibility_services", false, 3_000)) {
+                is AdbShellResult.Ok -> parseValidatedAccessibilityComponents(cur2.output)
+                else -> null
+            }
+            val base = (fresh ?: withoutMe).filterNot { it == full || it == short }.toMutableList()
+            base.add(full)
+            val r1 = shell("settings put secure enabled_accessibility_services '${base.joinToString(":")}'", false, 3_000)
+            val r2 = shell("settings put secure accessibility_enabled 1", false, 3_000)
+            return r1 is AdbShellResult.Ok && r2 is AdbShellResult.Ok
+        }
+
+        val withMe = withoutMe.toMutableList().apply { add(full) }
+        val r1 = shell("settings put secure enabled_accessibility_services '${withMe.joinToString(":")}'", false, 3_000)
         val r2 = shell("settings put secure accessibility_enabled 1", false, 3_000)
         return r1 is AdbShellResult.Ok && r2 is AdbShellResult.Ok
     }
@@ -123,14 +164,14 @@ class LocalAdbClient(private val context: Context) {
     /** Removes ONLY the specified component from enabled_accessibility_services (preserves ViddaCecFix). */
     suspend fun disableAccessibilityService(packageName: String, serviceClassName: String): Boolean {
         val full = "$packageName/$serviceClassName"
+        if (!COMPONENT_REGEX.matches(full)) return false
         val short = "$packageName/.${serviceClassName.removePrefix("$packageName.")}"
         val existing = when (val cur = shell("settings get secure enabled_accessibility_services", false, 3_000)) {
-            is AdbShellResult.Ok -> cur.output.trim().takeUnless { it == "null" || it.isBlank() }.orEmpty()
+            is AdbShellResult.Ok -> cur.output
             else -> return false
         }
-        val remaining = existing.split(':')
-            .map { it.trim() }
-            .filter { it.isNotBlank() && it != full && it != short }
+        val parts = parseValidatedAccessibilityComponents(existing) ?: return false
+        val remaining = parts.filterNot { it == full || it == short }
         val joined = remaining.joinToString(":")
         val r1 = shell("settings put secure enabled_accessibility_services '$joined'", false, 3_000)
         if (remaining.isEmpty()) {
@@ -163,8 +204,8 @@ class LocalAdbClient(private val context: Context) {
 
     suspend fun enableAndSetIme(imeId: String): Boolean {
         if (!imeId.matches(Regex("[a-zA-Z0-9_\\./$]+"))) return false
-        val r1 = shell("ime enable $imeId", offerKey = false, timeoutMillis = 3_000)
-        val r2 = shell("ime set $imeId", offerKey = false, timeoutMillis = 3_000)
+        val r1 = shell("ime enable '$imeId'", offerKey = false, timeoutMillis = 3_000)
+        val r2 = shell("ime set '$imeId'", offerKey = false, timeoutMillis = 3_000)
         return r1 is AdbShellResult.Ok && r2 is AdbShellResult.Ok
     }
 
@@ -174,6 +215,8 @@ class LocalAdbClient(private val context: Context) {
                 val conn = LocalAdbConn.open("127.0.0.1", 5555, key(), offerKey = false, promptMillis = 2_000)
                     ?: return@withLock null
                 conn.use { it.tizenTubePages() }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (_: Throwable) {
                 null
             }
@@ -198,6 +241,8 @@ class LocalAdbClient(private val context: Context) {
                 it.streamShell(command, isStillActive, onLine)
             }
             true
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (_: Throwable) {
             false
         }
@@ -205,6 +250,7 @@ class LocalAdbClient(private val context: Context) {
 
     private companion object {
         const val KEY_NAME = "aether@dev.xdark.aethertv"
+        val COMPONENT_REGEX = Regex("^[A-Za-z0-9_.]+/[A-Za-z0-9_.$]+$")
     }
 }
 
@@ -217,15 +263,22 @@ private class LocalAdbConn private constructor(
     private var maxData = AdbFrame.MAX_DATA
 
     fun shell(command: String, timeoutMillis: Int): String {
-        socket.soTimeout = timeoutMillis
+        val deadline = SystemClock.elapsedRealtime() + timeoutMillis.coerceAtLeast(500).toLong()
+        socket.soTimeout = timeoutMillis.coerceAtLeast(500)
         val localId = nextLocalId++
         send(AdbFrame(AdbFrame.OPEN, localId, 0, "shell:$command\u0000".toByteArray()))
         val out = ByteArrayOutputStream()
         while (true) {
+            val remaining = (deadline - SystemClock.elapsedRealtime()).toInt()
+            if (remaining <= 0) throw SocketTimeoutException("ADB shell total timeout")
+            socket.soTimeout = remaining
             val msg = AdbFrame.read(input)
             when (msg.command) {
                 AdbFrame.WRTE -> {
-                    out.write(msg.data)
+                    if (out.size() < MAX_SHELL_OUTPUT_BYTES) {
+                        val toWrite = (MAX_SHELL_OUTPUT_BYTES - out.size()).coerceAtMost(msg.data.size)
+                        out.write(msg.data, 0, toWrite)
+                    }
                     send(AdbFrame(AdbFrame.OKAY, localId, msg.arg0))
                 }
                 AdbFrame.CLSE -> {
@@ -247,14 +300,11 @@ private class LocalAdbConn private constructor(
         val localId = nextLocalId++
         var remoteId = 0
         send(AdbFrame(AdbFrame.OPEN, localId, 0, "shell:$command\u0000".toByteArray()))
-        val lineBuf = StringBuilder(256)
+        val lineBytes = ByteArrayOutputStream(256)
 
         while (isStillActive()) {
-            val msg = try {
-                AdbFrame.read(input)
-            } catch (_: java.net.SocketTimeoutException) {
-                continue
-            }
+            // Only timeout at byte 0 is recoverable; mid-frame timeout throws IOException to avoid TCP framing desync.
+            val msg = AdbFrame.readOrNullOnIdleTimeout(input) ?: continue
             when (msg.command) {
                 AdbFrame.OKAY -> {
                     remoteId = msg.arg0
@@ -262,14 +312,13 @@ private class LocalAdbConn private constructor(
                 AdbFrame.WRTE -> {
                     remoteId = msg.arg0
                     send(AdbFrame(AdbFrame.OKAY, localId, remoteId))
-                    val chunk = String(msg.data, Charsets.UTF_8)
-                    for (ch in chunk) {
-                        if (ch == '\n') {
-                            val line = lineBuf.toString().trimEnd('\r')
-                            lineBuf.setLength(0)
+                    for (b in msg.data) {
+                        if (b == '\n'.code.toByte()) {
+                            val line = lineBytes.toString(Charsets.UTF_8.name()).trimEnd('\r')
+                            lineBytes.reset()
                             if (line.isNotEmpty()) onLine(line)
-                        } else if (lineBuf.length < 2048) {
-                            lineBuf.append(ch)
+                        } else if (lineBytes.size() < 4096) {
+                            lineBytes.write(b.toInt() and 0xff)
                         }
                     }
                 }
@@ -312,6 +361,7 @@ private class LocalAdbConn private constructor(
                             ?.substringAfter(':')?.trim()?.toIntOrNull()
                         if (cl != null && out.size() - sep - 4 >= cl) {
                             send(AdbFrame(AdbFrame.CLSE, localId, msg.arg0))
+                            if (!raw.startsWith("HTTP/1.0 200 ") && !raw.startsWith("HTTP/1.1 200 ")) return null
                             return out.toString(Charsets.UTF_8.name()).substringAfter("\r\n\r\n")
                         }
                     }
@@ -374,6 +424,8 @@ private class LocalAdbConn private constructor(
     }
 
     companion object {
+        private const val MAX_SHELL_OUTPUT_BYTES = 4 * 1024 * 1024
+
         fun open(
             host: String,
             port: Int,
@@ -430,6 +482,28 @@ private class AdbFrame(
         fun read(input: InputStream): AdbFrame {
             val stream = DataInputStream(input)
             val header = ByteArray(24).also(stream::readFully)
+            return decodeAfterHeader(header, stream)
+        }
+
+        /**
+         * Returns null ONLY if [SocketTimeoutException] occurs before the first byte of the frame.
+         * Any timeout mid-header or mid-payload throws [IOException] so TCP framing never desyncs.
+         */
+        fun readOrNullOnIdleTimeout(input: InputStream): AdbFrame? {
+            val first = try {
+                input.read()
+            } catch (_: SocketTimeoutException) {
+                return null
+            }
+            if (first < 0) throw EOFException("ADB stream closed")
+            val header = ByteArray(24)
+            header[0] = first.toByte()
+            val stream = DataInputStream(input)
+            stream.readFully(header, 1, 23)
+            return decodeAfterHeader(header, stream)
+        }
+
+        private fun decodeAfterHeader(header: ByteArray, stream: DataInputStream): AdbFrame {
             val buf = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
             val cmd = buf.int
             val a0 = buf.int
@@ -464,23 +538,37 @@ private class LocalAdbKey(private val pair: KeyPair) {
         )
 
         fun loadOrCreate(dir: File): LocalAdbKey {
-            val privFile = File(dir, "adbkey")
-            val pubFile = File(dir, "adbkey.x509")
-            if (privFile.isFile && pubFile.isFile) {
-                val loaded = runCatching {
-                    val factory = KeyFactory.getInstance("RSA")
-                    KeyPair(
-                        factory.generatePublic(X509EncodedKeySpec(pubFile.readBytes())),
-                        factory.generatePrivate(PKCS8EncodedKeySpec(privFile.readBytes())),
-                    )
-                }.getOrNull()
-                if (loaded != null) return LocalAdbKey(loaded)
-            }
             dir.mkdirs()
-            val generated = KeyPairGenerator.getInstance("RSA").apply { initialize(KEY_BITS) }.generateKeyPair()
-            pubFile.writeBytes(generated.public.encoded)
-            privFile.writeBytes(generated.private.encoded)
-            return LocalAdbKey(generated)
+            val lockFile = File(dir, "adbkey.lock")
+            return RandomAccessFile(lockFile, "rw").use { raf ->
+                val fileLock = runCatching { raf.channel.lock() }.getOrNull()
+                try {
+                    val privFile = File(dir, "adbkey")
+                    val pubFile = File(dir, "adbkey.x509")
+                    if (privFile.isFile && pubFile.isFile) {
+                        val loaded = runCatching {
+                            val factory = KeyFactory.getInstance("RSA")
+                            KeyPair(
+                                factory.generatePublic(X509EncodedKeySpec(pubFile.readBytes())),
+                                factory.generatePrivate(PKCS8EncodedKeySpec(privFile.readBytes())),
+                            )
+                        }.getOrNull()
+                        if (loaded != null) return@use LocalAdbKey(loaded)
+                    }
+                    val generated = KeyPairGenerator.getInstance("RSA").apply { initialize(KEY_BITS) }.generateKeyPair()
+                    val tmpPub = File(dir, "adbkey.x509.tmp")
+                    val tmpPriv = File(dir, "adbkey.tmp")
+                    tmpPub.writeBytes(generated.public.encoded)
+                    tmpPriv.writeBytes(generated.private.encoded)
+                    if (!tmpPub.renameTo(pubFile)) pubFile.writeBytes(generated.public.encoded)
+                    if (!tmpPriv.renameTo(privFile)) privFile.writeBytes(generated.private.encoded)
+                    tmpPub.delete()
+                    tmpPriv.delete()
+                    LocalAdbKey(generated)
+                } finally {
+                    runCatching { fileLock?.release() }
+                }
+            }
         }
 
         private fun androidPublicKey(key: RSAPublicKey): ByteArray {

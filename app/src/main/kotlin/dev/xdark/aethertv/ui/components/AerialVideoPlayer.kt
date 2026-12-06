@@ -53,9 +53,10 @@ fun AerialVideoSurface(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val activeRef by rememberUpdatedState(active)
+    val uriRef by rememberUpdatedState(uri)
     var firstFrameReady by remember { mutableStateOf(false) }
     var retryToken by remember { mutableIntStateOf(0) }
-    var retryCount by remember(uri) { mutableIntStateOf(0) }
+    var retryCount by remember { mutableIntStateOf(0) }
     var textureRef by remember { mutableStateOf<TextureView?>(null) }
 
     val videoAlphaState = animateFloatAsState(
@@ -104,25 +105,40 @@ fun AerialVideoSurface(
         player.addListener(listener)
         onDispose {
             player.removeListener(listener)
+            player.clearVideoTextureView(textureRef)
+            player.release()
         }
+    }
+
+    LaunchedEffect(uri) {
+        retryCount = 0
+        retryToken = 0
     }
 
     LaunchedEffect(uri, retryToken) {
         if (retryToken > 0) {
             delay(1_200L)
         }
+        val resumed = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
         firstFrameReady = false
         player.stop()
         player.clearMediaItems()
+        if (!resumed) return@LaunchedEffect
         player.setMediaItem(MediaItem.fromUri(uri))
         player.prepare()
-        player.playWhenReady = activeRef
-        if (activeRef) player.play()
+        val shouldPlay = activeRef && lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        player.playWhenReady = shouldPlay
+        if (shouldPlay) player.play()
     }
 
     LaunchedEffect(active) {
-        player.playWhenReady = active
-        if (active) {
+        val resumed = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        val shouldPlay = active && resumed
+        player.playWhenReady = shouldPlay
+        if (shouldPlay) {
+            if (player.mediaItemCount == 0) {
+                player.setMediaItem(MediaItem.fromUri(uriRef))
+            }
             if (player.playbackState == Player.STATE_IDLE) {
                 player.prepare()
             }
@@ -135,9 +151,19 @@ fun AerialVideoSurface(
     DisposableEffect(lifecycleOwner, player) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> player.pause()
+                Lifecycle.Event.ON_PAUSE -> player.pause()
+                // Release hardware 4K MediaCodec & buffers on ON_STOP so foreground players (Kodi/LAMPA/YouTube) aren't starved
+                Lifecycle.Event.ON_STOP -> {
+                    firstFrameReady = false
+                    player.stop()
+                    player.clearMediaItems()
+                }
                 Lifecycle.Event.ON_RESUME -> if (activeRef) {
+                    if (player.mediaItemCount == 0) {
+                        player.setMediaItem(MediaItem.fromUri(uriRef))
+                    }
                     if (player.playbackState == Player.STATE_IDLE) player.prepare()
+                    player.playWhenReady = true
                     player.play()
                 }
                 else -> Unit
@@ -146,8 +172,6 @@ fun AerialVideoSurface(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            player.clearVideoTextureView(textureRef)
-            player.release()
         }
     }
 
@@ -160,6 +184,12 @@ fun AerialVideoSurface(
                 )
                 isOpaque = false
                 textureRef = this
+                addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                    val vs = player.videoSize
+                    if (vs.width > 0 && vs.height > 0) {
+                        applyCenterCropTransform(this, vs.width, vs.height)
+                    }
+                }
                 player.setVideoTextureView(this)
             }
         },

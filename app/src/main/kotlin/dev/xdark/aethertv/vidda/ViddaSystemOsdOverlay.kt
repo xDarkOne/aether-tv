@@ -35,13 +35,19 @@ class ViddaSystemOsdOverlay(private val context: Context) {
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val handler = Handler(Looper.getMainLooper())
 
+    @Volatile
+    private var destroyed = false
+
     // --- 1. CEC Volume Pill ---
     private var volumeRoot: LinearLayout? = null
     private var volumeIconView: TextView? = null
     private var volumeBar: ProgressBar? = null
     private var volumeValueView: TextView? = null
+    @Volatile
     private var volumeVisible = false
+    @Volatile
     private var displayedVolume: Int? = null
+    @Volatile
     private var displayedAtMs = 0L
     private val hideVolumeRunnable = Runnable { hideVolumePill() }
 
@@ -54,6 +60,7 @@ class ViddaSystemOsdOverlay(private val context: Context) {
     private var thermalPositionId: String = ThermalHudPosition.TOP_CENTER.id
 
     fun showCecVolume(volume: Int, muted: Boolean, onlyIfVisibleOrDifferent: Boolean = false) {
+        if (destroyed) return
         val clamped = volume.coerceIn(0, 100)
         if (onlyIfVisibleOrDifferent && !volumeVisible && displayedVolume == clamped) {
             return
@@ -61,6 +68,7 @@ class ViddaSystemOsdOverlay(private val context: Context) {
         displayedVolume = clamped
         displayedAtMs = System.currentTimeMillis()
         handler.post {
+            if (destroyed) return@post
             ensureVolumeView()
             volumeIconView?.text = if (muted || clamped == 0) "🔇" else "🔊"
             volumeBar?.progress = if (muted) 0 else clamped
@@ -68,7 +76,7 @@ class ViddaSystemOsdOverlay(private val context: Context) {
             volumeValueView?.setTextColor(if (muted) Color.parseColor("#FFFF6961") else Color.WHITE)
 
             val root = volumeRoot ?: return@post
-            if (!volumeVisible) {
+            if (!volumeVisible && !root.isAttachedToWindow) {
                 root.alpha = 0f
                 runCatching {
                     wm.addView(root, createOverlayParams(Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL, 0, dp(36)))
@@ -76,6 +84,7 @@ class ViddaSystemOsdOverlay(private val context: Context) {
                     root.animate().alpha(1f).setDuration(140L).start()
                 }
             } else {
+                volumeVisible = root.isAttachedToWindow
                 root.animate().cancel()
                 root.alpha = 1f
             }
@@ -137,6 +146,7 @@ class ViddaSystemOsdOverlay(private val context: Context) {
         positionId: String = thermalPositionId,
     ) {
         handler.post {
+            if (destroyed) return@post
             if (!enabled) {
                 hideThermalHud()
                 return@post
@@ -200,12 +210,12 @@ class ViddaSystemOsdOverlay(private val context: Context) {
 
             val root = thermalRoot ?: return@post
             val lp = thermalOverlayParams(positionId)
-            if (!thermalAttached) {
+            if (!thermalAttached && !root.isAttachedToWindow) {
                 runCatching {
                     wm.addView(root, lp)
                     thermalAttached = true
                 }
-            } else if (posChanged) {
+            } else if (posChanged && root.isAttachedToWindow) {
                 runCatching { wm.updateViewLayout(root, lp) }
             }
         }
@@ -219,11 +229,22 @@ class ViddaSystemOsdOverlay(private val context: Context) {
         }
 
     fun hideAll() {
-        handler.post {
+        val action = Runnable {
             handler.removeCallbacks(hideVolumeRunnable)
             hideVolumePillImmediate()
             hideThermalHud()
         }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            action.run()
+        } else {
+            handler.post(action)
+        }
+    }
+
+    fun destroy() {
+        destroyed = true
+        handler.removeCallbacksAndMessages(null)
+        hideAll()
     }
 
     private fun hideVolumePill() {
@@ -238,17 +259,18 @@ class ViddaSystemOsdOverlay(private val context: Context) {
 
     private fun hideVolumePillImmediate() {
         val root = volumeRoot ?: return
-        if (volumeVisible) {
+        root.animate().cancel()
+        if (volumeVisible || root.isAttachedToWindow) {
             runCatching { wm.removeViewImmediate(root) }
-            volumeVisible = false
+            volumeVisible = root.isAttachedToWindow
         }
     }
 
     private fun hideThermalHud() {
         val root = thermalRoot ?: return
-        if (thermalAttached) {
+        if (thermalAttached || root.isAttachedToWindow) {
             runCatching { wm.removeViewImmediate(root) }
-            thermalAttached = false
+            thermalAttached = root.isAttachedToWindow
         }
     }
 

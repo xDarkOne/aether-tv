@@ -6,8 +6,10 @@ import android.app.job.JobScheduler
 import android.app.job.JobService
 import android.content.ComponentName
 import android.content.Context
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -21,27 +23,36 @@ import kotlinx.coroutines.launch
  */
 class AetherHealJob : JobService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val runningJobs = ConcurrentHashMap<Int, Job>()
 
     override fun onStartJob(params: JobParameters): Boolean {
-        if (AccessibilityHealer.isDisabledByUser(applicationContext)) {
-            cancelAll(applicationContext)
-            return false
-        }
-        scope.launch {
-            runCatching {
-                AccessibilityHealer.ensureRunningSuspend(applicationContext)
+        val jobId = params.jobId
+        runningJobs.remove(jobId)?.cancel()
+        val job = scope.launch {
+            try {
+                if (AccessibilityHealer.isDisabledByUser(applicationContext)) {
+                    cancelAll(applicationContext)
+                } else {
+                    runCatching {
+                        AccessibilityHealer.ensureRunningSuspend(applicationContext)
+                    }
+                }
+            } finally {
+                runningJobs.remove(jobId)
+                jobFinished(params, false)
             }
-            jobFinished(params, false)
         }
+        runningJobs[jobId] = job
         return true
     }
 
     override fun onStopJob(params: JobParameters): Boolean {
-        scope.cancel()
+        runningJobs.remove(params.jobId)?.cancel()
         return true
     }
 
     override fun onDestroy() {
+        runningJobs.clear()
         scope.cancel()
         super.onDestroy()
     }

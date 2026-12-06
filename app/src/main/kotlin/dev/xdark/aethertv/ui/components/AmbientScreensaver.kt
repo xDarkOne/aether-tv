@@ -38,6 +38,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.tv.material3.Text
 import dev.xdark.aethertv.data.AerialVideo
 import dev.xdark.aethertv.data.BingWallpaper
@@ -65,19 +68,24 @@ fun AmbientScreensaver(
     onSkipNext: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val lifecycleOwner = LocalLifecycleOwner.current
     val focusRequester = remember { FocusRequester() }
     var sawDown by remember(visible) { mutableStateOf(false) }
 
     LaunchedEffect(visible) {
         if (visible) {
+            delay(40L)
             runCatching { focusRequester.requestFocus() }
         }
     }
 
-    LaunchedEffect(visible, useAerialVideo, aerialAutoRotateMinutes, aerialVideo?.id) {
+    // Lifecycle-gated auto-rotate so backgrounded screensaver never starts 4K decoding while another app is active
+    LaunchedEffect(lifecycleOwner, visible, useAerialVideo, aerialAutoRotateMinutes, aerialVideo?.id) {
         if (visible && useAerialVideo && aerialAutoRotateMinutes > 0) {
-            delay(aerialAutoRotateMinutes * 60_000L)
-            onCycleAerialVideo()
+            lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                delay(aerialAutoRotateMinutes * 60_000L)
+                onCycleAerialVideo()
+            }
         }
     }
 

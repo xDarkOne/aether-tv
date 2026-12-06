@@ -61,6 +61,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -124,13 +125,18 @@ fun HomeScreen(
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val firstDockFocus = remember { FocusRequester() }
+    val dockAddFocus = remember { FocusRequester() }
     val dockFocusRequesters = remember(state.dockApps.size) {
         List(state.dockApps.size) { idx -> if (idx == 0) firstDockFocus else FocusRequester() }
     }
     var lastFocusedDockIndex by remember { mutableIntStateOf(0) }
-    val activeDockFocus = dockFocusRequesters.getOrElse(
-        lastFocusedDockIndex.coerceIn(0, (state.dockApps.size - 1).coerceAtLeast(0)),
-    ) { firstDockFocus }
+    val activeDockFocus = if (state.dockApps.isEmpty()) {
+        dockAddFocus
+    } else {
+        dockFocusRequesters.getOrElse(
+            lastFocusedDockIndex.coerceIn(0, state.dockApps.lastIndex),
+        ) { dockAddFocus }
+    }
     var restoreFocusToTopShelf by remember { mutableStateOf(false) }
     var returnFocusToAllAppsTile by remember { mutableStateOf(false) }
     val movingAppFocus = remember { FocusRequester() }
@@ -181,10 +187,10 @@ fun HomeScreen(
         }
     }
 
-    LaunchedEffect(state.isLoading, state.dockApps.isNotEmpty(), state.hasAnyModalOpen) {
-        if (!state.isLoading && state.dockApps.isNotEmpty() && !hasRequestedInitialFocus && !state.hasAnyModalOpen) {
+    LaunchedEffect(state.isLoading, state.dockApps.isEmpty(), state.hasAnyModalOpen) {
+        if (!state.isLoading && !hasRequestedInitialFocus && !state.hasAnyModalOpen) {
             hasRequestedInitialFocus = true
-            runCatching { firstDockFocus.requestFocus() }
+            runCatching { activeDockFocus.requestFocus() }
         }
     }
 
@@ -242,6 +248,7 @@ fun HomeScreen(
     LaunchedEffect(state.homeReturnToken) {
         if (state.homeReturnToken > 0) {
             restoreFocusToTopShelf = false
+            returnFocusToAllAppsTile = false
             listState.animateScrollToItem(0, 0)
             delay(40L)
             runCatching { activeDockFocus.requestFocus() }
@@ -317,7 +324,7 @@ fun HomeScreen(
 
                     when (native.keyCode) {
                         AndroidKeyEvent.KEYCODE_SEARCH -> {
-                            if (!state.isScreensaverOpen) {
+                            if (!state.hasAnyModalOpen || state.isQuickSearchOpen) {
                                 viewModel.openQuickSearch()
                                 true
                             } else {
@@ -325,10 +332,7 @@ fun HomeScreen(
                             }
                         }
                         AndroidKeyEvent.KEYCODE_MENU -> {
-                            if (!state.isScreensaverOpen && state.contextMenuApp == null &&
-                                state.folderPickerApp == null && state.renameAppTarget == null &&
-                                state.allAppsOverlayMode == null && !state.isTopShelfPriorityOpen
-                            ) {
+                            if (!state.hasAnyModalOpen || state.isControlCenterOpen) {
                                 viewModel.toggleControlCenter()
                                 true
                             } else {
@@ -344,99 +348,110 @@ fun HomeScreen(
                                 false
                             }
                         }
-                        AndroidKeyEvent.KEYCODE_BACK -> {
-                            when {
-                                state.isScreensaverOpen -> {
-                                    viewModel.closeScreensaver()
-                                    true
-                                }
-                                state.isFullscreenTopShelfOpen -> {
-                                    viewModel.closeFullscreenTopShelf()
-                                    true
-                                }
-                                state.isDiagnosticsOpen -> {
-                                    viewModel.closeDiagnostics()
-                                    true
-                                }
-                                state.isSetupWizardOpen -> {
-                                    viewModel.finishSetupWizard()
-                                    true
-                                }
-                                state.isVoiceSettingsOpen -> {
-                                    viewModel.closeVoiceSettings()
-                                    true
-                                }
-                                state.isRemoteButtonsOpen -> {
-                                    viewModel.closeRemoteButtons()
-                                    true
-                                }
-                                state.editingHdmiInput != null -> {
-                                    viewModel.closeHdmiEditor()
-                                    true
-                                }
-                                state.isAerialPickerOpen -> {
-                                    viewModel.closeAerialPicker()
-                                    true
-                                }
-                                state.isPhotoGalleryOpen -> {
-                                    viewModel.closePhotoGallery()
-                                    true
-                                }
-                                state.renameFolderTarget != null -> {
-                                    viewModel.closeRenameFolder()
-                                    true
-                                }
-                                state.folderContextMenuTarget != null -> {
-                                    viewModel.closeFolderContextMenu()
-                                    true
-                                }
-                                state.isTopShelfPriorityOpen -> {
-                                    viewModel.closeTopShelfPriority()
-                                    true
-                                }
-                                state.allAppsOverlayMode != null -> {
-                                    viewModel.closeAllApps()
-                                    true
-                                }
-                                state.isQuickSearchOpen -> {
-                                    viewModel.closeQuickSearch()
-                                    true
-                                }
-                                state.renameAppTarget != null -> {
-                                    viewModel.closeRenameDialog()
-                                    true
-                                }
-                                state.folderPickerApp != null -> {
-                                    viewModel.closeFolderPicker()
-                                    true
-                                }
-                                state.contextMenuApp != null -> {
-                                    viewModel.closeContextMenu()
-                                    true
-                                }
-                                state.openFolderId != null -> {
-                                    viewModel.closeFolder()
-                                    true
-                                }
-                                state.isControlCenterOpen -> {
-                                    viewModel.closeControlCenter()
-                                    true
-                                }
-                                state.focusedInTopShelf -> {
-                                    runCatching { activeDockFocus.requestFocus() }
-                                    true
-                                }
-                                isScrolledIntoGrid -> {
-                                    scope.launch {
-                                        listState.animateScrollToItem(0)
-                                        runCatching { activeDockFocus.requestFocus() }
-                                    }
-                                    true
-                                }
-                                else -> true
-                            }
-                        }
                         else -> false
+                    }
+                }
+                // Bottom-up Back fallback AFTER active overlays get first crack at multi-level Back
+                // (e.g. ControlCenter tabs, SetupWizard previous step, QuickSearch keyboard, RemoteButtons capture).
+                .onKeyEvent { ev ->
+                    val native = ev.nativeKeyEvent
+                    if (native.action != AndroidKeyEvent.ACTION_DOWN || native.keyCode != AndroidKeyEvent.KEYCODE_BACK) {
+                        return@onKeyEvent false
+                    }
+                    when {
+                        state.isScreensaverOpen -> {
+                            viewModel.closeScreensaver()
+                            true
+                        }
+                        state.isFullscreenTopShelfOpen -> {
+                            restoreFocusToTopShelf = true
+                            viewModel.closeFullscreenTopShelf()
+                            true
+                        }
+                        state.isDiagnosticsOpen -> {
+                            viewModel.closeDiagnostics()
+                            true
+                        }
+                        state.isSetupWizardOpen -> {
+                            viewModel.finishSetupWizard()
+                            true
+                        }
+                        state.isVoiceSettingsOpen -> {
+                            viewModel.closeVoiceSettings()
+                            true
+                        }
+                        state.isRemoteButtonsOpen -> {
+                            if (state.isCapturingRemoteKey) {
+                                viewModel.cancelCustomKeyCapture()
+                            } else {
+                                viewModel.closeRemoteButtons()
+                            }
+                            true
+                        }
+                        state.editingHdmiInput != null -> {
+                            viewModel.closeHdmiEditor()
+                            true
+                        }
+                        state.isAerialPickerOpen -> {
+                            viewModel.closeAerialPicker()
+                            true
+                        }
+                        state.isPhotoGalleryOpen -> {
+                            viewModel.closePhotoGallery()
+                            true
+                        }
+                        state.renameFolderTarget != null -> {
+                            viewModel.closeRenameFolder()
+                            true
+                        }
+                        state.folderContextMenuTarget != null -> {
+                            viewModel.closeFolderContextMenu()
+                            true
+                        }
+                        state.renameAppTarget != null -> {
+                            viewModel.closeRenameDialog()
+                            true
+                        }
+                        state.folderPickerApp != null -> {
+                            viewModel.closeFolderPicker()
+                            true
+                        }
+                        state.contextMenuApp != null -> {
+                            viewModel.closeContextMenu()
+                            true
+                        }
+                        state.isTopShelfPriorityOpen -> {
+                            viewModel.closeTopShelfPriority()
+                            true
+                        }
+                        state.allAppsOverlayMode != null -> {
+                            viewModel.closeAllApps()
+                            true
+                        }
+                        state.isQuickSearchOpen -> {
+                            viewModel.closeQuickSearch()
+                            true
+                        }
+                        state.openFolderId != null -> {
+                            viewModel.closeFolder()
+                            true
+                        }
+                        state.isControlCenterOpen -> {
+                            viewModel.closeControlCenter()
+                            true
+                        }
+                        state.focusedInTopShelf -> {
+                            runCatching { activeDockFocus.requestFocus() }
+                            true
+                        }
+                        isScrolledIntoGrid -> {
+                            scope.launch {
+                                listState.animateScrollToItem(0)
+                                runCatching { activeDockFocus.requestFocus() }
+                            }
+                            true
+                        }
+                        else -> true
                     }
                 },
         ) {
@@ -449,7 +464,7 @@ fun HomeScreen(
                 focusedInDock = state.focusedInDock,
                 isScrolledIntoGrid = isScrolledIntoGrid,
                 dimForOverlay = state.hasAnyModalOpen,
-                aerialVideoUri = state.activeAerialVideo.uri,
+                aerialVideoUri = if (state.isScreensaverOpen || activeTopShelf != null) null else state.activeAerialVideo.uri,
                 suppressBrandHero = activeTopShelf != null,
             )
 
@@ -507,6 +522,7 @@ fun HomeScreen(
                             AppleTvLiquidGlassDock(
                                 apps = state.dockApps,
                                 dockFocusRequesters = dockFocusRequesters,
+                                dockAddFocus = dockAddFocus,
                                 movingAppPackage = state.movingAppPackage,
                                 movingFocusRequester = movingAppFocus,
                                 blurredBackdrop = blurredBackdrop,
@@ -1316,6 +1332,7 @@ private fun CompactTvOsStatusPill(
 private fun AppleTvLiquidGlassDock(
     apps: List<LauncherApp>,
     dockFocusRequesters: List<FocusRequester>,
+    dockAddFocus: FocusRequester,
     movingAppPackage: String?,
     movingFocusRequester: FocusRequester,
     blurredBackdrop: ImageBitmap?,
@@ -1330,7 +1347,6 @@ private fun AppleTvLiquidGlassDock(
     onAddClick: () -> Unit,
 ) {
     val dockShape = RoundedCornerShape(TvOsTokens.DockCornerRadius)
-    val dockAddFocus = remember { FocusRequester() }
     val lastAppFocus = remember { FocusRequester() }
 
     val fullSixDock = apps.size >= LauncherViewModel.MAX_DOCK_SIZE

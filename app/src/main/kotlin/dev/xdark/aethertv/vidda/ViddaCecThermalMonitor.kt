@@ -134,8 +134,7 @@ class ViddaCecThermalMonitor(
 
     /** True if HDMI ARC audio control has been observed recently (avoids double-stepping with onKeyEvent). */
     val isArcActive: Boolean
-        get() = (System.currentTimeMillis() - lastArcSeenAtMs) < 600_000L ||
-            ViddaTelemetryHub.state.value.cecVolume != null
+        get() = lastArcSeenAtMs > 0L && (System.currentTimeMillis() - lastArcSeenAtMs) < 600_000L
 
     fun configure(cecVolumeEnabled: Boolean, thermalHudEnabled: Boolean) {
         val needStream = cecVolumeEnabled || thermalHudEnabled
@@ -170,12 +169,18 @@ class ViddaCecThermalMonitor(
     fun onScreenOff() {
         audioPollJob?.cancel()
         audioPollJob = null
+        cpuPollJob?.cancel()
+        cpuPollJob = null
         monitorJob?.cancel()
         monitorJob = null
+        lastArcSeenAtMs = 0L
         ViddaTelemetryHub.setStreamConnected(false)
     }
 
     fun onScreenOn() {
+        if (wantCpuPoll && (cpuPollJob == null || cpuPollJob?.isActive != true)) {
+            startCpuPolling()
+        }
         if (wantStream && (monitorJob == null || monitorJob?.isActive != true)) {
             startLogcatStream()
         }
@@ -246,25 +251,29 @@ class ViddaCecThermalMonitor(
                 }
                 delay(300L)
 
-                var connectedOnce = false
+                val streamStartedAtMs = System.currentTimeMillis()
+                var receivedAnyLine = false
                 val ok = localAdb.streamShell(
                     command = "logcat -T 1 -v tag -s TVMW@HDMI_CEC:I TVMW@laserctrl:I TVMW@energy:I tilwrapper@hdmi:I",
                     isStillActive = { isActive && wantStream },
                     onConnected = {
-                        connectedOnce = true
-                        consecutiveFailures = 0
                         ViddaTelemetryHub.setStreamConnected(true)
                         // One single silent sync on initial connect ONLY if soundbar volume isn't known yet.
                         // Never touch /dev/mik!cec during active playback or volume changes (prevents ARC audio blips).
-                        if (ViddaTelemetryHub.state.value.cecVolume == null) {
+                        if (ViddaTelemetryHub.state.value.cecVolume == null && consecutiveFailures == 0) {
                             scheduleAudioStatusPoll(delayMs = 2_500L, silent = true)
                         }
                     },
-                    onLine = { line -> parseLine(line) },
+                    onLine = { line ->
+                        receivedAnyLine = true
+                        parseLine(line)
+                    },
                 )
                 ViddaTelemetryHub.setStreamConnected(false)
                 if (!isActive || !wantStream) break
-                if (connectedOnce || ok) {
+                val durationMs = System.currentTimeMillis() - streamStartedAtMs
+                // Treat fast-exiting streams (<10s with no lines) as failures so we never spin in a 2s loop!
+                if (ok && (receivedAnyLine || durationMs >= 10_000L)) {
                     consecutiveFailures = 0
                     delay(2_000L)
                 } else {
@@ -282,10 +291,7 @@ class ViddaCecThermalMonitor(
         monitorJob?.cancel()
         monitorJob = null
         ViddaTelemetryHub.setStreamConnected(false)
-        scope.launch(Dispatchers.IO) {
-            // Leave Vidda C2 Ultra with zero unnecessary background logd overhead
-            localAdb.shell("setprop ctl.stop logd", offerKey = false, timeoutMillis = 2_000)
-        }
+        // Do NOT kill global `logd` daemon — other services (e.g. ViddaCecFix / ADB debugging) may rely on it.
     }
 
     private fun parseLine(line: String) {

@@ -40,6 +40,9 @@ class ViddaSleepWatcher(
         private set
 
     @Volatile
+    private var sleepEndsElapsedMs: Long = 0L
+
+    @Volatile
     private var autoSleepMinutes: Int = 0
 
     @Volatile
@@ -49,9 +52,13 @@ class ViddaSleepWatcher(
     private var screenOn: Boolean = true
 
     @Volatile
+    private var destroyed: Boolean = false
+
+    @Volatile
     var isWarningVisible: Boolean = false
         private set
 
+    @Volatile
     private var warningKind: WarningKind? = null
     private var tickerJob: Job? = null
 
@@ -72,18 +79,26 @@ class ViddaSleepWatcher(
     }
 
     fun setSleepTimerEndsAt(endsAtMs: Long) {
-        sleepEndsAtMs = if (endsAtMs > System.currentTimeMillis()) endsAtMs else 0L
-        if (sleepEndsAtMs == 0L && warningKind == WarningKind.TIMER) {
-            hideWarningCard()
+        val nowWall = System.currentTimeMillis()
+        val remMs = endsAtMs - nowWall
+        if (remMs > 0L) {
+            sleepEndsAtMs = endsAtMs
+            sleepEndsElapsedMs = SystemClock.elapsedRealtime() + remMs
+        } else {
+            sleepEndsAtMs = 0L
+            sleepEndsElapsedMs = 0L
+            if (warningKind == WarningKind.TIMER) {
+                hideWarningCard()
+            }
         }
         onStateChanged(sleepEndsAtMs)
         ensureTicker()
     }
 
     fun cycleSleepTimerQuick(): Int? {
-        val now = System.currentTimeMillis()
-        val remainingMin = if (sleepEndsAtMs > now) {
-            ((sleepEndsAtMs - now + 59_999L) / 60_000L).toInt()
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val remainingMin = if (sleepEndsElapsedMs > nowElapsed) {
+            ((sleepEndsElapsedMs - nowElapsed + 59_999L) / 60_000L).toInt()
         } else {
             0
         }
@@ -94,12 +109,15 @@ class ViddaSleepWatcher(
             remainingMin <= 90 -> 120
             else -> null
         }
-        setSleepTimerEndsAt(if (nextMinutes != null) now + nextMinutes * 60_000L else 0L)
+        val nowWall = System.currentTimeMillis()
+        setSleepTimerEndsAt(if (nextMinutes != null) nowWall + nextMinutes * 60_000L else 0L)
         return nextMinutes
     }
 
     fun onScreenOff() {
         screenOn = false
+        tickerJob?.cancel()
+        tickerJob = null
         hideWarningCard()
     }
 
@@ -108,8 +126,9 @@ class ViddaSleepWatcher(
         // Hours in STR standby must never count as idle time
         lastActivityElapsedMs = SystemClock.elapsedRealtime()
         // If an old explicit sleep timer expired while already asleep, clear it cleanly
-        if (sleepEndsAtMs in 1..System.currentTimeMillis()) {
+        if (sleepEndsElapsedMs in 1..SystemClock.elapsedRealtime()) {
             sleepEndsAtMs = 0L
+            sleepEndsElapsedMs = 0L
             onStateChanged(0L)
         }
         hideWarningCard()
@@ -126,6 +145,7 @@ class ViddaSleepWatcher(
         when (warningKind) {
             WarningKind.TIMER -> {
                 sleepEndsAtMs = 0L
+                sleepEndsElapsedMs = 0L
                 onStateChanged(0L)
             }
             WarningKind.AUTO_IDLE -> {
@@ -138,35 +158,51 @@ class ViddaSleepWatcher(
     }
 
     fun destroy() {
+        destroyed = true
         tickerJob?.cancel()
         tickerJob = null
-        hideWarningCard()
+        isWarningVisible = false
+        warningKind = null
+        handler.removeCallbacksAndMessages(null)
+        val removeNow = Runnable {
+            val root = cardRoot ?: return@Runnable
+            root.animate().cancel()
+            if (cardAttached || root.isAttachedToWindow) {
+                runCatching { wm.removeViewImmediate(root) }
+                cardAttached = false
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            removeNow.run()
+        } else {
+            handler.post(removeNow)
+        }
     }
 
     private fun ensureTicker() {
-        val needed = sleepEndsAtMs > 0L || autoSleepMinutes > 0
+        val needed = screenOn && !destroyed && (sleepEndsElapsedMs > 0L || autoSleepMinutes > 0)
         if (!needed) {
             tickerJob?.cancel()
             tickerJob = null
-            hideWarningCard()
+            if (!screenOn || destroyed || (sleepEndsElapsedMs == 0L && autoSleepMinutes == 0)) {
+                hideWarningCard()
+            }
             return
         }
         if (tickerJob?.isActive == true) return
         tickerJob = scope.launch(Dispatchers.Default) {
-            while (isActive && (sleepEndsAtMs > 0L || autoSleepMinutes > 0)) {
-                if (screenOn) {
-                    evaluate()
-                }
+            while (isActive && screenOn && !destroyed && (sleepEndsElapsedMs > 0L || autoSleepMinutes > 0)) {
+                evaluate()
                 delay(if (isWarningVisible) 1_000L else 5_000L)
             }
         }
     }
 
     private fun evaluate() {
-        val nowWall = System.currentTimeMillis()
         val nowElapsed = SystemClock.elapsedRealtime()
 
-        val timerRemMs = if (sleepEndsAtMs > 0L) sleepEndsAtMs - nowWall else Long.MAX_VALUE
+        // Monotonic elapsedRealtime avoids NTP clock jumps triggering premature sleep
+        val timerRemMs = if (sleepEndsElapsedMs > 0L) sleepEndsElapsedMs - nowElapsed else Long.MAX_VALUE
         val idleRemMs = if (autoSleepMinutes > 0) {
             (autoSleepMinutes * 60_000L) - (nowElapsed - lastActivityElapsedMs)
         } else {
@@ -185,11 +221,17 @@ class ViddaSleepWatcher(
         }
 
         if (remMs <= 0L) {
+            // Re-check activity right before sleeping so a concurrent remote press cancels sleep
+            if (kind == WarningKind.AUTO_IDLE && (SystemClock.elapsedRealtime() - lastActivityElapsedMs) < autoSleepMinutes * 60_000L) {
+                hideWarningCard()
+                return
+            }
             if (kind == WarningKind.TIMER) {
                 sleepEndsAtMs = 0L
+                sleepEndsElapsedMs = 0L
                 onStateChanged(0L)
             } else {
-                lastActivityElapsedMs = nowElapsed
+                lastActivityElapsedMs = SystemClock.elapsedRealtime()
             }
             hideWarningCard()
             onTriggerSleep()
@@ -206,8 +248,11 @@ class ViddaSleepWatcher(
     }
 
     private fun showWarningCard(kind: WarningKind, secondsLeft: Int) {
+        if (destroyed || !screenOn) return
         isWarningVisible = true
         handler.post {
+            // Re-check inside Main-thread runnable so a concurrent onRemoteActivity()/destroy() never leaves a stuck card
+            if (destroyed || !screenOn || !isWarningVisible) return@post
             ensureCardView()
             val header = if (kind == WarningKind.TIMER) {
                 "Таймер сна · $secondsLeft с"
@@ -217,7 +262,7 @@ class ViddaSleepWatcher(
             titleView?.text = header
             subtitleView?.text = "Нажмите любую кнопку пульта для отмены"
             val root = cardRoot ?: return@post
-            if (!cardAttached) {
+            if (!cardAttached && !root.isAttachedToWindow) {
                 root.alpha = 0f
                 runCatching {
                     wm.addView(
@@ -246,12 +291,18 @@ class ViddaSleepWatcher(
     private fun hideWarningCard() {
         isWarningVisible = false
         warningKind = null
-        handler.post {
-            val root = cardRoot ?: return@post
-            if (cardAttached) {
+        val remove = Runnable {
+            val root = cardRoot ?: return@Runnable
+            root.animate().cancel()
+            if (cardAttached || root.isAttachedToWindow) {
                 runCatching { wm.removeViewImmediate(root) }
                 cardAttached = false
             }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            remove.run()
+        } else {
+            handler.post(remove)
         }
     }
 

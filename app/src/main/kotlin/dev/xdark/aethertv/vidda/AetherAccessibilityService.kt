@@ -21,10 +21,12 @@ import dev.xdark.aethertv.voice.VoiceOverlayActivity
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 
 /**
@@ -103,10 +105,36 @@ class AetherAccessibilityService : AccessibilityService() {
     private var micLongFired = false
     private var menuDown = false
     private var menuLongFired = false
+    private var swallowedUntilUpKeyCode: Int? = null
+
+    // Tracked jobs & idempotency guards
+    private var telemetryCollectJob: Job? = null
+    private var controlCenterJob: Job? = null
+    private var voiceLaunchJob: Job? = null
+    private var receiversRegistered = false
+    private var lastWindowsCheckAtMs = 0L
 
     // Power-on stock launcher suppression window
     private var screenWentOff = false
     private var suppressStockUntil = 0L
+
+    private fun resetKeyGestureState() {
+        handler.removeCallbacks(homeLongRunnable)
+        handler.removeCallbacks(micLongRunnable)
+        handler.removeCallbacks(menuLongRunnable)
+        pendingSingleHome?.let { handler.removeCallbacks(it) }
+        pendingSingleHome = null
+        homeDown = false
+        homeLongFired = false
+        ignoreNextHomeUp = false
+        overlaySawHomeDown = false
+        micDown = false
+        micLongFired = false
+        menuDown = false
+        menuLongFired = false
+        swallowedUntilUpKeyCode = null
+        capturingKey = false
+    }
 
     private val homeLongRunnable = Runnable {
         if (homeDown) {
@@ -137,6 +165,8 @@ class AetherAccessibilityService : AccessibilityService() {
             when (intent.action) {
                 Intent.ACTION_SCREEN_OFF -> {
                     screenWentOff = true
+                    resetKeyGestureState()
+                    controlCenterJob?.cancel()
                     switcherOverlay.hide()
                     controlCenterOverlay.hide()
                     if (::systemOsdOverlay.isInitialized) systemOsdOverlay.hideAll()
@@ -144,13 +174,14 @@ class AetherAccessibilityService : AccessibilityService() {
                     if (::sleepWatcher.isInitialized) sleepWatcher.onScreenOff()
                 }
                 Intent.ACTION_SCREEN_ON -> {
+                    val wasOff = screenWentOff
+                    screenWentOff = false
                     if (::cecThermalMonitor.isInitialized) cecThermalMonitor.onScreenOn()
                     if (::sleepWatcher.isInitialized) sleepWatcher.onScreenOn()
-                    if (::systemOsdOverlay.isInitialized) {
+                    if (::systemOsdOverlay.isInitialized && !inSystemSensitiveUi && !remoteServiceDisabledByUser) {
                         systemOsdOverlay.updateThermalHud(thermalHudEnabled, ViddaTelemetryHub.state.value, thermalHudPositionId)
                     }
-                    if (screenWentOff) {
-                        screenWentOff = false
+                    if (wasOff) {
                         if (!remoteServiceDisabledByUser && openOnPowerOn) {
                             suppressStockUntil = SystemClock.elapsedRealtime() + 10_000L
                             openAetherHome(openSearch = false)
@@ -257,48 +288,60 @@ class AetherAccessibilityService : AccessibilityService() {
             },
         )
 
-        scope.launch {
+        reloadAllPreferences()
+        if (remoteServiceDisabledByUser) {
+            return
+        }
+
+        telemetryCollectJob?.cancel()
+        telemetryCollectJob = scope.launch {
             ViddaTelemetryHub.state.collect { telemetry ->
-                if (!inSystemSensitiveUi && !remoteServiceDisabledByUser) {
+                if (!screenWentOff && !inSystemSensitiveUi && !remoteServiceDisabledByUser) {
                     systemOsdOverlay.updateThermalHud(thermalHudEnabled, telemetry, thermalHudPositionId)
                 }
                 pushRemoteStateToUi()
             }
         }
 
-        reloadAllPreferences()
         AetherHealJob.schedulePeriodic(this)
 
-        val screenFilter = IntentFilter().apply {
-            addAction(Intent.ACTION_SCREEN_OFF)
-            addAction(Intent.ACTION_SCREEN_ON)
-        }
-        ContextCompat.registerReceiver(this, screenReceiver, screenFilter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        if (!receiversRegistered) {
+            val screenFilter = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+            }
+            ContextCompat.registerReceiver(this, screenReceiver, screenFilter, ContextCompat.RECEIVER_NOT_EXPORTED)
 
-        val bridgeFilter = IntentFilter().apply {
-            addAction(RemoteBridge.ACTION_RELOAD_PREFS)
-            addAction(RemoteBridge.ACTION_OPEN_APP_SWITCHER)
-            addAction(RemoteBridge.ACTION_SET_SLEEP_TIMER)
-            addAction(RemoteBridge.ACTION_PING_REMOTE)
-            addAction(RemoteBridge.ACTION_START_KEY_CAPTURE)
-            addAction(RemoteBridge.ACTION_STOP_KEY_CAPTURE)
-            addAction(RemoteBridge.ACTION_VOICE_RUN_TYPER)
-            addAction(RemoteBridge.ACTION_VOICE_SYSTEM_CMD)
-            addAction(RemoteBridge.ACTION_VOICE_LISTENING_STATE)
+            val bridgeFilter = IntentFilter().apply {
+                addAction(RemoteBridge.ACTION_RELOAD_PREFS)
+                addAction(RemoteBridge.ACTION_OPEN_APP_SWITCHER)
+                addAction(RemoteBridge.ACTION_SET_SLEEP_TIMER)
+                addAction(RemoteBridge.ACTION_PING_REMOTE)
+                addAction(RemoteBridge.ACTION_START_KEY_CAPTURE)
+                addAction(RemoteBridge.ACTION_STOP_KEY_CAPTURE)
+                addAction(RemoteBridge.ACTION_VOICE_RUN_TYPER)
+                addAction(RemoteBridge.ACTION_VOICE_SYSTEM_CMD)
+                addAction(RemoteBridge.ACTION_VOICE_LISTENING_STATE)
+            }
+            ContextCompat.registerReceiver(this, bridgeReceiver, bridgeFilter, ContextCompat.RECEIVER_NOT_EXPORTED)
+            receiversRegistered = true
         }
-        ContextCompat.registerReceiver(this, bridgeReceiver, bridgeFilter, ContextCompat.RECEIVER_NOT_EXPORTED)
         pushRemoteStateToUi()
     }
 
     override fun onDestroy() {
         isRunning = false
         if (instance === this) instance = null
+        resetKeyGestureState()
         handler.removeCallbacksAndMessages(null)
-        runCatching { unregisterReceiver(screenReceiver) }
-        runCatching { unregisterReceiver(bridgeReceiver) }
+        if (receiversRegistered) {
+            runCatching { unregisterReceiver(screenReceiver) }
+            runCatching { unregisterReceiver(bridgeReceiver) }
+            receiversRegistered = false
+        }
         if (::switcherOverlay.isInitialized) switcherOverlay.hide()
         if (::controlCenterOverlay.isInitialized) controlCenterOverlay.hide()
-        if (::systemOsdOverlay.isInitialized) systemOsdOverlay.hideAll()
+        if (::systemOsdOverlay.isInitialized) systemOsdOverlay.destroy()
         if (::cecThermalMonitor.isInitialized) cecThermalMonitor.destroy()
         if (::sleepWatcher.isInitialized) sleepWatcher.destroy()
         if (::searchTypers.isInitialized) searchTypers.cancelAll()
@@ -309,6 +352,24 @@ class AetherAccessibilityService : AccessibilityService() {
     override fun onInterrupt() = Unit
 
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
+            // Recover from transient SystemUI / GMS / Permission dialogs that dismiss without TYPE_WINDOW_STATE_CHANGED
+            if (inSystemSensitiveUi && !remoteServiceDisabledByUser) {
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastWindowsCheckAtMs >= 250L) {
+                    lastWindowsCheckAtMs = now
+                    val activePkg = runCatching { rootInActiveWindow?.packageName?.toString() }.getOrNull()
+                    if (!activePkg.isNullOrBlank() && !isSystemSensitivePackage(activePkg)) {
+                        inSystemSensitiveUi = false
+                        setKeyFilterEnabled(true)
+                        if (!screenWentOff && ::systemOsdOverlay.isInitialized) {
+                            systemOsdOverlay.updateThermalHud(thermalHudEnabled, ViddaTelemetryHub.state.value, thermalHudPositionId)
+                        }
+                    }
+                }
+            }
+            return
+        }
         if (event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val pkg = event.packageName?.toString().orEmpty()
         val cls = event.className?.toString().orEmpty()
@@ -318,23 +379,28 @@ class AetherAccessibilityService : AccessibilityService() {
         recentTracker.onWindowChanged(pkg)
 
         if (remoteServiceDisabledByUser) {
+            resetKeyGestureState()
+            controlCenterJob?.cancel()
+            voiceLaunchJob?.cancel()
             setKeyFilterEnabled(false)
             return
         }
 
         // CRITICAL Hisense Vidda watchdog & Android 11+ tapjacking protection:
-        // Disabling FLAG_REQUEST_FILTER_KEY_EVENTS AND hiding OSD overlays whenever Android Settings,
+        // Disabling FLAG_REQUEST_FILTER_KEY_EVENTS AND hiding ALL overlays whenever Android Settings,
         // PermissionController, PackageInstaller, or SystemUI dialogs are in foreground prevents
         // Hisense system_server deadlocks / 60s watchdog reboots AND unblocks permission grant clicks!
         val sensitive = isSystemSensitivePackage(pkg)
         if (sensitive != inSystemSensitiveUi) {
             inSystemSensitiveUi = sensitive
-            if (::systemOsdOverlay.isInitialized) {
-                if (sensitive) {
-                    systemOsdOverlay.hideAll()
-                } else {
-                    systemOsdOverlay.updateThermalHud(thermalHudEnabled, ViddaTelemetryHub.state.value, thermalHudPositionId)
-                }
+            if (sensitive) {
+                resetKeyGestureState()
+                controlCenterJob?.cancel()
+                if (::switcherOverlay.isInitialized) switcherOverlay.hide()
+                if (::controlCenterOverlay.isInitialized) controlCenterOverlay.hide()
+                if (::systemOsdOverlay.isInitialized) systemOsdOverlay.hideAll()
+            } else if (!screenWentOff && ::systemOsdOverlay.isInitialized) {
+                systemOsdOverlay.updateThermalHud(thermalHudEnabled, ViddaTelemetryHub.state.value, thermalHudPositionId)
             }
         }
         setKeyFilterEnabled(!sensitive)
@@ -374,25 +440,33 @@ class AetherAccessibilityService : AccessibilityService() {
     override fun onKeyEvent(event: KeyEvent): Boolean {
         if (remoteServiceDisabledByUser || inSystemSensitiveUi) return false
 
+        // Consume the matching ACTION_UP for any ACTION_DOWN swallowed by sleep-warning cancel or key capture
+        val swallowed = swallowedUntilUpKeyCode
+        if (swallowed != null && event.keyCode == swallowed) {
+            if (event.action == KeyEvent.ACTION_UP) {
+                swallowedUntilUpKeyCode = null
+            }
+            return true
+        }
+
         // 0. Interactive custom remote button capture mode (from Settings -> Кнопки пульта)
         if (capturingKey) {
             if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                if (event.keyCode == KeyEvent.KEYCODE_BACK || isHomeKey(event)) {
+                    capturingKey = false
+                    return false
+                }
                 val blocked = event.keyCode == KeyEvent.KEYCODE_DPAD_UP ||
                     event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN ||
                     event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT ||
                     event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT ||
                     event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
                     event.keyCode == KeyEvent.KEYCODE_ENTER ||
-                    event.keyCode == KeyEvent.KEYCODE_BACK ||
                     event.keyCode == KeyEvent.KEYCODE_VOLUME_UP ||
-                    event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN ||
-                    isHomeKey(event)
-                if (event.keyCode == KeyEvent.KEYCODE_BACK) {
-                    capturingKey = false
-                    return false
-                }
+                    event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN
                 if (!blocked) {
                     capturingKey = false
+                    swallowedUntilUpKeyCode = event.keyCode
                     val label = KeyEvent.keyCodeToString(event.keyCode)
                         .removePrefix("KEYCODE_")
                         .ifBlank { "KEY ${event.keyCode}" }
@@ -403,9 +477,10 @@ class AetherAccessibilityService : AccessibilityService() {
             return false
         }
 
-        // Notify SleepWatcher of every user remote press; consume the single press that cancels a 60s warning
+        // Notify SleepWatcher of every user remote press; consume BOTH DOWN and matching UP when cancelling 60s warning
         if (event.action == KeyEvent.ACTION_DOWN && ::sleepWatcher.isInitialized) {
             if (sleepWatcher.onRemoteActivity()) {
+                swallowedUntilUpKeyCode = event.keyCode
                 return true
             }
         }
@@ -600,27 +675,34 @@ class AetherAccessibilityService : AccessibilityService() {
         return false
     }
 
+    private fun launchVoiceOverlayAsync(mode: String) {
+        val fgPkg = recentTracker.foregroundPackage
+        voiceLaunchJob?.cancel()
+        voiceLaunchJob = scope.launch {
+            val hasEditable = if (::searchTypers.isInitialized) {
+                withTimeoutOrNull(250L) {
+                    withContext(Dispatchers.Default) {
+                        runCatching { searchTypers.hasFocusedEditableField() }.getOrDefault(false)
+                    }
+                } ?: false
+            } else {
+                false
+            }
+            if (screenWentOff || inSystemSensitiveUi || remoteServiceDisabledByUser) return@launch
+            VoiceOverlayActivity.launch(
+                context = this@AetherAccessibilityService,
+                mode = mode,
+                foregroundPkg = fgPkg,
+                hasEditable = hasEditable,
+            )
+        }
+    }
+
     private fun executeRemoteAction(action: RemoteAction) {
         when (action) {
             RemoteAction.NONE -> Unit
-            RemoteAction.VOICE_COMMAND -> {
-                val hasEditable = ::searchTypers.isInitialized && searchTypers.hasFocusedEditableField()
-                VoiceOverlayActivity.launch(
-                    context = this,
-                    mode = VoiceOverlayActivity.MODE_COMMAND,
-                    foregroundPkg = recentTracker.foregroundPackage,
-                    hasEditable = hasEditable,
-                )
-            }
-            RemoteAction.VOICE_IN_APP -> {
-                val hasEditable = ::searchTypers.isInitialized && searchTypers.hasFocusedEditableField()
-                VoiceOverlayActivity.launch(
-                    context = this,
-                    mode = VoiceOverlayActivity.MODE_IN_APP,
-                    foregroundPkg = recentTracker.foregroundPackage,
-                    hasEditable = hasEditable,
-                )
-            }
+            RemoteAction.VOICE_COMMAND -> launchVoiceOverlayAsync(VoiceOverlayActivity.MODE_COMMAND)
+            RemoteAction.VOICE_IN_APP -> launchVoiceOverlayAsync(VoiceOverlayActivity.MODE_IN_APP)
             RemoteAction.CONTROL_CENTER -> openGlobalControlCenter()
             RemoteAction.APP_SWITCHER -> openAppSwitcher()
             RemoteAction.QUICK_SEARCH -> openAetherHome(openSearch = true)
@@ -695,9 +777,13 @@ class AetherAccessibilityService : AccessibilityService() {
 
     fun openGlobalControlCenter() {
         switcherOverlay.hide()
-        scope.launch {
+        controlCenterJob?.cancel()
+        controlCenterJob = scope.launch {
             val inputs = withContext(Dispatchers.IO) {
                 runCatching { inputController.listInputs() }.getOrDefault(emptyList())
+            }
+            if (screenWentOff || inSystemSensitiveUi || remoteServiceDisabledByUser || switcherOverlay.isShowing) {
+                return@launch
             }
             controlCenterOverlay.show(inputs)
         }
@@ -759,6 +845,9 @@ class AetherAccessibilityService : AccessibilityService() {
         }
 
         if (remoteServiceDisabledByUser) {
+            resetKeyGestureState()
+            controlCenterJob?.cancel()
+            voiceLaunchJob?.cancel()
             setKeyFilterEnabled(false)
             if (::switcherOverlay.isInitialized) switcherOverlay.hide()
             if (::controlCenterOverlay.isInitialized) controlCenterOverlay.hide()
