@@ -85,6 +85,33 @@ class HisenseInputController(private val context: Context) {
         }.getOrDefault(false)
     }
 
+    /**
+     * Releases Hisense/MStar hardware video plane (`MI_DISP win[0]`) from an external TV/HDMI input
+     * back to the internal Android video source (`TIL_INPUT_SOURCE_TYPE_ANDROID = 2560`).
+     *
+     * Without this, waking from Hisense STR sleep or pressing Home from HDMI leaves `TVMW@videoctrl`
+     * holding & muting `win[0]` (`MI setMute enWin=0 enable=1` / `Fail to win[0] MI_DISP_Flip ret: 3`),
+     * causing black video with working audio in YouTube/TizenTube, LAMPA, and all Android players!
+     */
+    suspend fun releaseTvOutputForAndroid(force: Boolean = false): Boolean {
+        return withService(SOURCE_SERVICE) { service ->
+            val currentId = runCatching { service.callInt(txCodes.getCurrent) }.getOrDefault(-1)
+            val isExternalSource = currentId >= 0 && (currentId / TYPE_DIVISOR != OWN_TYPE)
+            if (!force && !isExternalSource) {
+                return@withService false
+            }
+            val stopped = runCatching { service.callInt(txCodes.stopOutput) != 0 }.getOrDefault(false)
+            val allIds = runCatching { service.callIntArray(txCodes.getInputs) }.getOrDefault(emptyList())
+            val androidSourceId = allIds.firstOrNull { it / TYPE_DIVISOR == OWN_TYPE } ?: ANDROID_SOURCE_FALLBACK
+            val switched = runCatching { service.callInt(txCodes.setCurrent, androidSourceId) != 0 }.getOrDefault(false)
+            android.util.Log.i(
+                "AetherInput",
+                "releaseTvOutputForAndroid(force=$force): prev=$currentId android=$androidSourceId stopped=$stopped switched=$switched",
+            )
+            stopped || switched
+        } == true
+    }
+
     private suspend fun <T> withService(component: ComponentName, block: (IBinder) -> T): T? =
         mutex.withLock {
             var connection: ServiceConnection? = null
@@ -179,6 +206,7 @@ class HisenseInputController(private val context: Context) {
             getCurrent = lookup("ISourceRemoteService", "getCurrentInputSource", 4),
             getName = lookup("ISourceRemoteService", "getInputSourceName", 11),
             getInputs = lookup("ISourceRemoteService", "getInputSourceArray", 12),
+            stopOutput = lookup("ISourceRemoteService", "stopOutput", 16),
             getConnected = lookup("ISourceRemoteService", "getConectedSourcesArray", 37),
             invokeTvMethod = lookup("ISystemRemoteService", "invokeTvMethod", 57),
         )
@@ -192,6 +220,7 @@ class HisenseInputController(private val context: Context) {
         val getCurrent: Int,
         val getName: Int,
         val getInputs: Int,
+        val stopOutput: Int,
         val getConnected: Int,
         val invokeTvMethod: Int,
     )
@@ -204,6 +233,7 @@ class HisenseInputController(private val context: Context) {
         const val SYSTEM_DESCRIPTOR = "com.jamdeo.tv.service.ISystemRemoteService"
         const val TYPE_DIVISOR = 256
         const val OWN_TYPE = 10
+        const val ANDROID_SOURCE_FALLBACK = 2560
     }
 }
 

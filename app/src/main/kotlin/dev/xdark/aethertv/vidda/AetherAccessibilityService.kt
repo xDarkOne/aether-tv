@@ -186,6 +186,7 @@ class AetherAccessibilityService : AccessibilityService() {
                         if (!remoteServiceDisabledByUser && openOnPowerOn) {
                             suppressStockUntil = SystemClock.elapsedRealtime() + 10_000L
                             openAetherHome(openSearch = false)
+                            scheduleStrVideoRelease()
                         }
                     }
                     scheduleDuplicateBindingGuard()
@@ -831,7 +832,34 @@ class AetherAccessibilityService : AccessibilityService() {
         }
     }
 
+    private var strVideoReleaseJob: Job? = null
+
+    /**
+     * After Hisense STR wake, `BootTVService` / `LiveTvActivity` often initializes the last HDMI
+     * source (`MI_DISP win[0]`) 0.5-2.5s after ACTION_SCREEN_ON. Release it cleanly back to the
+     * Android source if the user is not intentionally inside LiveTvActivity.
+     */
+    private fun scheduleStrVideoRelease() {
+        if (!::inputController.isInitialized) return
+        strVideoReleaseJob?.cancel()
+        strVideoReleaseJob = scope.launch {
+            delay(600L)
+            if (screenWentOff) return@launch
+            if (resolveForegroundPackage() != "com.jamdeo.tv.livetv") {
+                inputController.releaseTvOutputForAndroid(force = true)
+            }
+            delay(2_400L)
+            if (screenWentOff) return@launch
+            if (resolveForegroundPackage() != "com.jamdeo.tv.livetv") {
+                inputController.releaseTvOutputForAndroid(force = false)
+            }
+        }
+    }
+
     private fun openAetherHome(openSearch: Boolean, startScreensaver: Boolean = false) {
+        if (::inputController.isInitialized) {
+            scope.launch { inputController.releaseTvOutputForAndroid(force = false) }
+        }
         val intent = Intent(this, MainActivity::class.java).apply {
             addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or

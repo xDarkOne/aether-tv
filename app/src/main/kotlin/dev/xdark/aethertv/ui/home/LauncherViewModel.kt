@@ -612,6 +612,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private var isHomeInForeground = true
 
     fun onHomeResumed() {
+        val firstResume = lastHomeResumeMillis == 0L
         isHomeInForeground = true
         val now = System.currentTimeMillis()
         if (lastHomeResumeMillis > 0L && now - lastHomeResumeMillis > 8_000L &&
@@ -621,6 +622,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
         lastHomeResumeMillis = now
         resetIdleTimer()
+        viewModelScope.launch {
+            inputController.releaseTvOutputForAndroid(force = firstResume)
+        }
     }
 
     fun onHomePaused() {
