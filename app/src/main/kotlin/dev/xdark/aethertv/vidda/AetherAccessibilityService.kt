@@ -24,6 +24,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -187,6 +188,7 @@ class AetherAccessibilityService : AccessibilityService() {
                             openAetherHome(openSearch = false)
                         }
                     }
+                    scheduleDuplicateBindingGuard()
                 }
             }
         }
@@ -304,6 +306,7 @@ class AetherAccessibilityService : AccessibilityService() {
         }
 
         AetherHealJob.schedulePeriodic(this)
+        scheduleDuplicateBindingGuard()
 
         if (!receiversRegistered) {
             val screenFilter = IntentFilter().apply {
@@ -938,6 +941,33 @@ class AetherAccessibilityService : AccessibilityService() {
             systemOsdOverlay.updateThermalHud(thermalHudEnabled, ViddaTelemetryHub.state.value, thermalHudPositionId)
         }
         pushRemoteStateToUi()
+    }
+
+    private var duplicateGuardJob: Job? = null
+
+    /**
+     * Guards against Android 11 AccessibilityManagerService leaking a zombie duplicate
+     * AccessibilityServiceConnection in mBoundServices (which stalls KeyEventDispatcher by 500ms
+     * per key event and causes runaway D-pad repeats). Killing ONLY our isolated :remote process
+     * triggers IBinder.DeathRecipient.binderDied() on all leaked connections so Android cleanly
+     * rebinds exactly one healthy instance without disturbing the launcher UI or ViddaCecFix.
+     */
+    private fun scheduleDuplicateBindingGuard() {
+        duplicateGuardJob?.cancel()
+        duplicateGuardJob = scope.launch {
+            delay(2_000L)
+            if (remoteServiceDisabledByUser) return@launch
+            val bindingCount = RemoteBridge.countAetherAccessibilityBindings(this@AetherAccessibilityService)
+            if (bindingCount > 1) {
+                val tsFile = File(filesDir, "aether_a11y_dedup.ts")
+                val now = System.currentTimeMillis()
+                val last = runCatching { if (tsFile.isFile) tsFile.readText().trim().toLongOrNull() else null }.getOrNull() ?: 0L
+                if (now - last >= 60_000L) {
+                    runCatching { tsFile.writeText(now.toString()) }
+                    android.os.Process.killProcess(android.os.Process.myPid())
+                }
+            }
+        }
     }
 
     private fun readPrefsJson(): JSONObject? = runCatching {

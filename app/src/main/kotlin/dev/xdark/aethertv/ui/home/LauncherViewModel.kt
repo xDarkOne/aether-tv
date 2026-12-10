@@ -721,7 +721,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 val pkg = getApplication<Application>().packageName
                 localAdb.enableNotificationListener(pkg, AetherNotificationListener::class.java.name)
                 if (!a11yRunning && !prefs.remoteServiceDisabledByUser) {
-                    localAdb.enableAccessibilityService(pkg, AetherAccessibilityService::class.java.name)
+                    AccessibilityHealer.ensureRunningSuspend(getApplication())
                 }
                 refreshSystemImeStatus()
                 RemoteBridge.sendPingRemote(getApplication())

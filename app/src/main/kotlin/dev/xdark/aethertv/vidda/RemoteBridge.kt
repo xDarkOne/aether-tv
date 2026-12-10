@@ -144,17 +144,26 @@ object RemoteBridge {
     }
 
     /**
-     * Cross-process safe check via AccessibilityManager (works from both :ui and :remote).
+     * Counts how many live bindings of AetherAccessibilityService exist in AccessibilityManagerService.
+     * Normally 1 (or 0 when disabled). A value > 1 indicates a zombie duplicate binding in Android 11
+     * AccessibilityManagerService.mBoundServices, which causes 500ms KeyEventDispatcher timeouts and
+     * runaway D-pad key repeats!
      */
-    fun isAccessibilityEnabledInSystem(context: Context): Boolean {
-        val am = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager ?: return false
+    fun countAetherAccessibilityBindings(context: Context): Int {
+        val am = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager ?: return 0
         val enabled = runCatching {
             am.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
         }.getOrNull().orEmpty()
         val pkg = context.packageName
-        return enabled.any { info ->
+        return enabled.count { info ->
             val si = info.resolveInfo?.serviceInfo
             si?.packageName == pkg && si.name.endsWith("AetherAccessibilityService")
         }
     }
+
+    /**
+     * Cross-process safe check via AccessibilityManager (works from both :ui and :remote).
+     */
+    fun isAccessibilityEnabledInSystem(context: Context): Boolean =
+        countAetherAccessibilityBindings(context) > 0
 }

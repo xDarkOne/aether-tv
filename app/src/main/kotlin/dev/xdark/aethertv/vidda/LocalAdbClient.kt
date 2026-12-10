@@ -140,10 +140,12 @@ class LocalAdbClient(private val context: Context) {
         val withoutMe = parts.filterNot { it == full || it == short }
 
         // Never toggle global accessibility_enabled=0 (would disrupt ViddaCecFix).
-        // If our component is already listed while unbound, toggle ONLY our own entry off->on.
+        // If our component is already listed while unbound, toggle ONLY our own entry off->on
+        // with a full 1.2s settle delay so Android 11 AccessibilityManagerService never leaks a
+        // zombie AccessibilityServiceConnection in mBoundServices.
         if (alreadyListed) {
             shell("settings put secure enabled_accessibility_services '${withoutMe.joinToString(":")}'", false, 3_000)
-            delay(180L)
+            delay(1_200L)
             val fresh = when (val cur2 = shell("settings get secure enabled_accessibility_services", false, 3_000)) {
                 is AdbShellResult.Ok -> parseValidatedAccessibilityComponents(cur2.output)
                 else -> null

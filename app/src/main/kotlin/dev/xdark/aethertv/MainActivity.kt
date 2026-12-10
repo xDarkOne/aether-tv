@@ -48,8 +48,6 @@ class MainActivity : ComponentActivity() {
         window.setBackgroundDrawable(null)
         if (!AccessibilityHealer.isDisabledByUser(this)) {
             AetherHealJob.schedulePeriodic(this)
-            AetherHealJob.scheduleCheckSoon(this, delayMs = 2_000L)
-            AccessibilityHealer.ensureRunningAsync(this, delayMs = 600L)
             AccessibilityHealer.bootstrapPermissionsViaAdbAsync(this)
         }
         handleIncomingIntent(intent)
@@ -71,7 +69,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         hideSystemBars()
         if (!AccessibilityHealer.isDisabledByUser(this)) {
-            AccessibilityHealer.ensureRunningAsync(this, delayMs = 300L)
+            AccessibilityHealer.ensureRunningAsync(this, delayMs = 1_500L)
         }
         viewModel.onHomeResumed()
         viewModel.refreshInputs()

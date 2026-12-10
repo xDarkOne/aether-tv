@@ -35,6 +35,22 @@ object AccessibilityHealer {
 
     private const val VOICE_SERVICE_PKG = "org.vidda.googlevoicesearch"
     private const val HEAL_LOCK_FILE = "aether_a11y_heal.lock"
+    private const val TOGGLE_TS_FILE = "aether_a11y_last_toggle.ts"
+    private const val TOGGLE_COOLDOWN_MS = 30_000L
+    private const val BIND_GRACE_WAIT_MS = 2_200L
+    private const val UNBIND_SETTLE_DELAY_MS = 1_200L
+
+    private fun isToggleInCooldown(context: Context): Boolean {
+        val f = File(context.applicationContext.filesDir, TOGGLE_TS_FILE)
+        val last = runCatching { if (f.isFile) f.readText().trim().toLongOrNull() else null }.getOrNull() ?: return false
+        val elapsed = System.currentTimeMillis() - last
+        return elapsed in 0L until TOGGLE_COOLDOWN_MS
+    }
+
+    private fun markToggleAttempted(context: Context) {
+        val f = File(context.applicationContext.filesDir, TOGGLE_TS_FILE)
+        runCatching { f.writeText(System.currentTimeMillis().toString()) }
+    }
 
     fun isDisabledByUser(context: Context): Boolean = runCatching {
         val f = File(context.applicationContext.filesDir, "aether_prefs.json")
@@ -112,11 +128,32 @@ object AccessibilityHealer {
             return@withCrossProcessLock true
         }
 
+        // If our component is ALREADY listed in Secure settings (e.g. right after boot / STR wake / APK update),
+        // Android may already be binding it right now! Wait for bind completion before ever toggling off->on,
+        // because toggling mid-bind triggers an Android 11 AccessibilityManagerService bug that leaks a duplicate
+        // zombie binding in mBoundServices (causing 500ms KeyEventDispatcher timeouts & runaway D-pad repeats).
+        val myShort = "${appCtx.packageName}/.vidda.AetherAccessibilityService"
+        val currentlyListed = runCatching {
+            val s = Settings.Secure.getString(appCtx.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty()
+            s.split(':').map { it.trim() }.any { it == myComponent || it == myShort }
+        }.getOrDefault(false)
+
+        if (currentlyListed) {
+            if (!force && isToggleInCooldown(appCtx)) {
+                return@withCrossProcessLock RemoteBridge.isAccessibilityEnabledInSystem(appCtx)
+            }
+            delay(BIND_GRACE_WAIT_MS)
+            if (RemoteBridge.isAccessibilityEnabledInSystem(appCtx)) {
+                return@withCrossProcessLock true
+            }
+            markToggleAttempted(appCtx)
+        }
+
         // Tier 1: Zero-ADB direct Settings.Secure heal (works immediately on cold/hard boot & STR wake)
         val hasWriteSecure = appCtx.checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS) ==
             PackageManager.PERMISSION_GRANTED
         if (hasWriteSecure && healDirectly(appCtx, myComponent)) {
-            delay(500L)
+            delay(1_200L)
             if (RemoteBridge.isAccessibilityEnabledInSystem(appCtx)) {
                 return@withCrossProcessLock true
             }
@@ -182,7 +219,7 @@ object AccessibilityHealer {
                     Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
                     withoutMe.joinToString(":"),
                 )
-                delay(180L)
+                delay(UNBIND_SETTLE_DELAY_MS)
             }
 
             // Re-read AFTER delay so any concurrent boot activation (e.g. ViddaCecFix) is NEVER overwritten!
