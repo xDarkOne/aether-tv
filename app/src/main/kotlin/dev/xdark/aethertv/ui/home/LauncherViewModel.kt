@@ -140,7 +140,9 @@ data class LauncherUiState(
     val menuLongAction: RemoteAction = RemoteAction.CONTROL_CENTER,
     val menuOnlyInLauncher: Boolean = true,
     val customButton: CustomButtonBinding? = null,
+    val customButtons: List<CustomButtonBinding> = emptyList(),
     val isCapturingRemoteKey: Boolean = false,
+    val capturingReplaceIndex: Int? = null,
     val voiceEngineMode: VoiceEngineMode = VoiceEngineMode.AUTO,
     val voiceDefaultTarget: VoiceDefaultTarget = VoiceDefaultTarget.AUTO_CINEMA,
     val preferredYoutubePackage: String = "",
@@ -950,7 +952,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 micLongAction = RemoteAction.byId(prefs.micLongActionId),
                 menuLongAction = RemoteAction.byId(prefs.menuLongActionId),
                 menuOnlyInLauncher = prefs.menuOnlyInLauncher,
-                customButton = prefs.customButton,
+                customButton = prefs.effectiveCustomButtons().firstOrNull(),
+                customButtons = prefs.effectiveCustomButtons(),
                 voiceEngineMode = VoiceEngineMode.byId(prefs.voiceEngineModeId),
                 voiceDefaultTarget = VoiceDefaultTarget.byId(prefs.voiceDefaultTargetId),
                 preferredYoutubePackage = prefs.preferredYoutubePackage,
@@ -1381,7 +1384,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         if (_state.value.isCapturingRemoteKey) {
             RemoteBridge.sendStopKeyCapture(getApplication())
         }
-        _state.update { it.copy(isRemoteButtonsOpen = false, isCapturingRemoteKey = false) }
+        _state.update { it.copy(isRemoteButtonsOpen = false, isCapturingRemoteKey = false, capturingReplaceIndex = null) }
     }
 
     // --- Voice Search & Fork Routing Settings ---
@@ -1638,13 +1641,28 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         savePrefsAndNotifyRemote()
     }
 
-    fun setCustomButtonAction(action: RemoteAction) {
-        val cur = prefs.customButton ?: return
-        val updated = cur.copy(actionId = action.id)
-        prefs = prefs.copy(customButton = updated)
-        _state.update { it.copy(customButton = updated) }
-        showToast("«${cur.label}» → ${action.title}")
+    private fun updateCustomButtons(updated: List<CustomButtonBinding>) {
+        prefs = prefs.copy(
+            customButtons = updated,
+            customButton = updated.firstOrNull(),
+        )
+        _state.update {
+            it.copy(
+                customButtons = updated,
+                customButton = updated.firstOrNull(),
+                isCapturingRemoteKey = false,
+                capturingReplaceIndex = null,
+            )
+        }
         savePrefsAndNotifyRemote()
+    }
+
+    fun setCustomButtonAction(index: Int, action: RemoteAction) {
+        val list = prefs.effectiveCustomButtons().toMutableList()
+        val cur = list.getOrNull(index) ?: return
+        list[index] = cur.copy(actionId = action.id)
+        updateCustomButtons(list)
+        showToast("«${cur.label}» → ${action.title}")
     }
 
     fun cycleHomeDoubleAction() {
@@ -1691,65 +1709,89 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     fun cancelCustomKeyCapture() {
         if (_state.value.isCapturingRemoteKey) {
-            _state.update { it.copy(isCapturingRemoteKey = false) }
+            _state.update { it.copy(isCapturingRemoteKey = false, capturingReplaceIndex = null) }
             RemoteBridge.sendStopKeyCapture(getApplication())
         }
     }
 
-    fun startCustomKeyCapture() {
+    fun startCustomKeyCapture(replaceIndex: Int? = null) {
         if (!RemoteBridge.isAccessibilityEnabledInSystem(getApplication())) {
             showToast("Сначала включите «Пульт Vidda»")
             return
         }
-        val next = !_state.value.isCapturingRemoteKey
-        _state.update { it.copy(isCapturingRemoteKey = next) }
-        if (next) {
-            RemoteBridge.sendStartKeyCapture(getApplication())
-            showToast("Нажмите нужную кнопку на пульте (Назад — отмена)")
-        } else {
+        val alreadyCapturingSame = _state.value.isCapturingRemoteKey && _state.value.capturingReplaceIndex == replaceIndex
+        if (alreadyCapturingSame) {
+            _state.update { it.copy(isCapturingRemoteKey = false, capturingReplaceIndex = null) }
             RemoteBridge.sendStopKeyCapture(getApplication())
+            return
         }
+        _state.update { it.copy(isCapturingRemoteKey = true, capturingReplaceIndex = replaceIndex) }
+        RemoteBridge.sendStartKeyCapture(getApplication())
+        showToast("Нажмите нужную кнопку на пульте (Назад — отмена)")
     }
 
     private fun onCustomRemoteKeyCaptured(keyCode: Int, scanCode: Int, label: String) {
-        val prevAction = prefs.customButton?.actionId?.takeIf { it != RemoteAction.NONE.id }
-            ?: RemoteAction.CONTROL_CENTER.id
-        val binding = CustomButtonBinding(
-            keyCode = keyCode,
-            scanCode = scanCode,
-            label = label.ifBlank { "KEY $keyCode" },
-            actionId = prevAction,
-            launcherOnly = prefs.customButton?.launcherOnly ?: false,
-        )
-        prefs = prefs.copy(customButton = binding)
-        _state.update { it.copy(customButton = binding, isCapturingRemoteKey = false) }
-        showToast("Кнопка «${binding.label}» назначена → ${RemoteAction.byId(prevAction).title}")
-        savePrefsAndNotifyRemote()
+        if (keyCode == 0 && scanCode == 0) {
+            _state.update { it.copy(isCapturingRemoteKey = false, capturingReplaceIndex = null) }
+            return
+        }
+        val list = prefs.effectiveCustomButtons().toMutableList()
+        val replaceIdx = _state.value.capturingReplaceIndex
+        val cleanLabel = label.ifBlank { "KEY $keyCode" }
+
+        val resultBinding: CustomButtonBinding
+        if (replaceIdx != null && replaceIdx in list.indices) {
+            val prev = list[replaceIdx]
+            // Avoid duplicate physical key elsewhere in the list
+            val dupIdx = list.indexOfFirst {
+                it !== prev &&
+                    ((scanCode != 0 && it.scanCode == scanCode) || (keyCode != 0 && it.keyCode == keyCode))
+            }
+            val updated = prev.copy(keyCode = keyCode, scanCode = scanCode, label = cleanLabel)
+            list[replaceIdx] = updated
+            if (dupIdx >= 0 && dupIdx != replaceIdx) {
+                list.removeAt(dupIdx)
+            }
+            resultBinding = updated
+        } else {
+            val existingIdx = list.indexOfFirst {
+                (scanCode != 0 && it.scanCode == scanCode) || (keyCode != 0 && it.keyCode == keyCode)
+            }
+            if (existingIdx >= 0) {
+                val prev = list[existingIdx]
+                val updated = prev.copy(keyCode = keyCode, scanCode = scanCode, label = cleanLabel)
+                list[existingIdx] = updated
+                resultBinding = updated
+            } else {
+                val created = CustomButtonBinding(
+                    keyCode = keyCode,
+                    scanCode = scanCode,
+                    label = cleanLabel,
+                    actionId = RemoteAction.CONTROL_CENTER.id,
+                    launcherOnly = false,
+                )
+                list.add(created)
+                resultBinding = created
+            }
+        }
+        updateCustomButtons(list)
+        showToast("Кнопка «${resultBinding.label}» → ${RemoteAction.byId(resultBinding.actionId).title}")
     }
 
-    fun cycleCustomButtonAction() {
-        val cur = prefs.customButton ?: return
-        val next = RemoteAction.byId(cur.actionId).next()
-        val updated = cur.copy(actionId = next.id)
-        prefs = prefs.copy(customButton = updated)
-        _state.update { it.copy(customButton = updated) }
-        savePrefsAndNotifyRemote()
+    fun toggleCustomButtonLauncherOnly(index: Int) {
+        val list = prefs.effectiveCustomButtons().toMutableList()
+        val cur = list.getOrNull(index) ?: return
+        list[index] = cur.copy(launcherOnly = !cur.launcherOnly)
+        updateCustomButtons(list)
     }
 
-    fun toggleCustomButtonLauncherOnly() {
-        val cur = prefs.customButton ?: return
-        val updated = cur.copy(launcherOnly = !cur.launcherOnly)
-        prefs = prefs.copy(customButton = updated)
-        _state.update { it.copy(customButton = updated) }
-        savePrefsAndNotifyRemote()
-    }
-
-    fun clearCustomButton() {
-        prefs = prefs.copy(customButton = null)
-        _state.update { it.copy(customButton = null, isCapturingRemoteKey = false) }
+    fun removeCustomButton(index: Int) {
+        val list = prefs.effectiveCustomButtons().toMutableList()
+        val removed = list.getOrNull(index) ?: return
+        list.removeAt(index)
         RemoteBridge.sendStopKeyCapture(getApplication())
-        showToast("Своя кнопка пульта сброшена")
-        savePrefsAndNotifyRemote()
+        updateCustomButtons(list)
+        showToast("Кнопка «${removed.label}» удалена")
     }
 
     fun openDiagnostics() {

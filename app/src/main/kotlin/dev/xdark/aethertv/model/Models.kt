@@ -291,6 +291,7 @@ data class LauncherPrefs(
     val menuLongActionId: String = RemoteAction.CONTROL_CENTER.id,
     val menuOnlyInLauncher: Boolean = true,
     val customButton: CustomButtonBinding? = null,
+    val customButtons: List<CustomButtonBinding> = emptyList(),
     val voiceEngineModeId: String = VoiceEngineMode.AUTO.id,
     val voiceDefaultTargetId: String = VoiceDefaultTarget.AUTO_CINEMA.id,
     val preferredYoutubePackage: String = "",
@@ -300,4 +301,7 @@ data class LauncherPrefs(
     val onboardingCompleted: Boolean = false,
     val remoteServiceDisabledByUser: Boolean = false,
     val showSystemNoise: Boolean = false,
-)
+) {
+    fun effectiveCustomButtons(): List<CustomButtonBinding> =
+        customButtons.ifEmpty { listOfNotNull(customButton) }
+}

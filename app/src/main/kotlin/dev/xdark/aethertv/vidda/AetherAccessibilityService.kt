@@ -89,7 +89,7 @@ class AetherAccessibilityService : AccessibilityService() {
     @Volatile
     private var menuOnlyInLauncher = true
     @Volatile
-    private var customBinding: CustomButtonBinding? = null
+    private var customBindings: List<CustomButtonBinding> = emptyList()
     @Volatile
     private var capturingKey = false
 
@@ -516,6 +516,7 @@ class AetherAccessibilityService : AccessibilityService() {
             if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
                 if (event.keyCode == KeyEvent.KEYCODE_BACK || isHomeKey(event)) {
                     capturingKey = false
+                    RemoteBridge.broadcastKeyCaptured(this, 0, 0, "")
                     return false
                 }
                 val blocked = event.keyCode == KeyEvent.KEYCODE_DPAD_UP ||
@@ -611,13 +612,15 @@ class AetherAccessibilityService : AccessibilityService() {
             }
         }
 
-        // 6. User-captured custom remote button
-        val custom = customBinding
-        if (custom != null && custom.actionId != RemoteAction.NONE.id && matchesCustomButton(event, custom)) {
+        // 6. User-captured custom remote buttons (supports multiple custom bindings)
+        val matchedCustom = customBindings.firstOrNull {
+            it.actionId != RemoteAction.NONE.id && matchesCustomButton(event, it)
+        }
+        if (matchedCustom != null) {
             val inLauncher = fg == null || fg == packageName
-            if (!custom.launcherOnly || inLauncher) {
+            if (!matchedCustom.launcherOnly || inLauncher) {
                 if (event.action == KeyEvent.ACTION_UP) {
-                    executeRemoteAction(RemoteAction.byId(custom.actionId))
+                    executeRemoteAction(RemoteAction.byId(matchedCustom.actionId))
                 }
                 return true
             }
@@ -997,21 +1000,43 @@ class AetherAccessibilityService : AccessibilityService() {
         menuLongAction = RemoteAction.byId(json?.optString("menuLongActionId", RemoteAction.CONTROL_CENTER.id) ?: RemoteAction.CONTROL_CENTER.id)
         menuOnlyInLauncher = json?.optBoolean("menuOnlyInLauncher", true) ?: true
 
-        customBinding = json?.optJSONObject("customButton")?.let { obj ->
-            val kc = obj.optInt("keyCode", 0)
-            val sc = obj.optInt("scanCode", 0)
-            if (kc == 0 && sc == 0) {
-                null
+        val parsedCustomList = buildList {
+            val arr = json?.optJSONArray("customButtons")
+            if (arr != null && arr.length() > 0) {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val kc = obj.optInt("keyCode", 0)
+                    val sc = obj.optInt("scanCode", 0)
+                    if (kc == 0 && sc == 0) continue
+                    add(
+                        CustomButtonBinding(
+                            keyCode = kc,
+                            scanCode = sc,
+                            label = obj.optString("label", ""),
+                            actionId = obj.optString("actionId", RemoteAction.NONE.id),
+                            launcherOnly = obj.optBoolean("launcherOnly", false),
+                        ),
+                    )
+                }
             } else {
-                CustomButtonBinding(
-                    keyCode = kc,
-                    scanCode = sc,
-                    label = obj.optString("label", ""),
-                    actionId = obj.optString("actionId", RemoteAction.NONE.id),
-                    launcherOnly = obj.optBoolean("launcherOnly", false),
-                )
+                json?.optJSONObject("customButton")?.let { obj ->
+                    val kc = obj.optInt("keyCode", 0)
+                    val sc = obj.optInt("scanCode", 0)
+                    if (kc != 0 || sc != 0) {
+                        add(
+                            CustomButtonBinding(
+                                keyCode = kc,
+                                scanCode = sc,
+                                label = obj.optString("label", ""),
+                                actionId = obj.optString("actionId", RemoteAction.NONE.id),
+                                launcherOnly = obj.optBoolean("launcherOnly", false),
+                            ),
+                        )
+                    }
+                }
             }
         }
+        customBindings = parsedCustomList
 
         if (::cecThermalMonitor.isInitialized) {
             cecThermalMonitor.configure(cecVolumeOsdEnabled, thermalHudEnabled)

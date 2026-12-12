@@ -939,8 +939,9 @@ fun HomeScreen(
                 micLongAction = state.micLongAction,
                 menuLongAction = state.menuLongAction,
                 menuOnlyInLauncher = state.menuOnlyInLauncher,
-                customButton = state.customButton,
+                customButtons = state.customButtons,
                 isCapturingRemoteKey = state.isCapturingRemoteKey,
+                capturingReplaceIndex = state.capturingReplaceIndex,
                 blurredBackdrop = blurredBackdrop,
                 rootWidthPx = rootW,
                 rootHeightPx = rootH,
@@ -951,9 +952,10 @@ fun HomeScreen(
                 onSetMenuLongAction = viewModel::setMenuLongAction,
                 onToggleMenuOnlyInLauncher = viewModel::toggleMenuOnlyInLauncher,
                 onStartCustomKeyCapture = viewModel::startCustomKeyCapture,
+                onCancelCustomKeyCapture = viewModel::cancelCustomKeyCapture,
                 onSetCustomButtonAction = viewModel::setCustomButtonAction,
                 onToggleCustomButtonLauncherOnly = viewModel::toggleCustomButtonLauncherOnly,
-                onClearCustomButton = viewModel::clearCustomButton,
+                onRemoveCustomButton = viewModel::removeCustomButton,
                 onDismiss = viewModel::closeRemoteButtons,
             )
 
