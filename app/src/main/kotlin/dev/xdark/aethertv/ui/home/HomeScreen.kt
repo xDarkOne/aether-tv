@@ -73,6 +73,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.tv.material3.Text
+import dev.xdark.aethertv.data.AppUpdateState
 import dev.xdark.aethertv.model.GridEntry
 import dev.xdark.aethertv.model.LauncherApp
 import dev.xdark.aethertv.model.MediaCard
@@ -508,6 +509,7 @@ fun HomeScreen(
                                     !state.isControlCenterOpen,
                                 showStatusPill = !state.isControlCenterOpen,
                                 timeText = state.timeText,
+                                appUpdateState = state.appUpdateState,
                                 blurredBackdrop = blurredBackdrop,
                                 rootWidthPx = rootW,
                                 rootHeightPx = rootH,
@@ -517,6 +519,7 @@ fun HomeScreen(
                                 onTopShelfCardFocused = viewModel::onTopShelfCardFocused,
                                 onTopShelfCardClick = viewModel::launchMediaCard,
                                 onOpenControlCenter = viewModel::openControlCenter,
+                                onTriggerAppUpdate = viewModel::checkOrInstallAppUpdate,
                             )
 
                             AppleTvLiquidGlassDock(
@@ -1125,6 +1128,7 @@ private fun TopShelfZone(
     showCenteredLabel: Boolean,
     showStatusPill: Boolean,
     timeText: String,
+    appUpdateState: AppUpdateState,
     blurredBackdrop: ImageBitmap?,
     rootWidthPx: Float,
     rootHeightPx: Float,
@@ -1134,7 +1138,12 @@ private fun TopShelfZone(
     onTopShelfCardFocused: (MediaCard) -> Unit,
     onTopShelfCardClick: (MediaCard) -> Unit,
     onOpenControlCenter: () -> Unit,
+    onTriggerAppUpdate: () -> Unit,
 ) {
+    val updatePillFocus = remember { FocusRequester() }
+    val showUpdatePill = appUpdateState is AppUpdateState.Available ||
+        appUpdateState is AppUpdateState.Downloading ||
+        appUpdateState is AppUpdateState.Installing
     val pillAlpha by animateFloatAsState(
         targetValue = if (showStatusPill) 1f else 0f,
         animationSpec = tween(160),
@@ -1161,25 +1170,49 @@ private fun TopShelfZone(
             )
         }
 
-        // Authentic compact tvOS 27 Liquid Glass Clock & Control Center Pill
-        CompactTvOsStatusPill(
-            timeText = timeText,
-            blurredBackdrop = blurredBackdrop,
-            rootWidthPx = rootWidthPx,
-            rootHeightPx = rootHeightPx,
-            onClick = onOpenControlCenter,
+        // Authentic compact tvOS 27 Liquid Glass Clock & subtle Update Available Pill
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .padding(top = 18.dp, end = 24.dp)
-                .graphicsLayer { alpha = pillAlpha }
-                .focusRequester(statusPillFocus)
-                .focusProperties {
-                    left = FocusRequester.Cancel
-                    right = FocusRequester.Cancel
-                    up = FocusRequester.Cancel
-                    down = if (activeTopShelf != null) topShelfFirstFocus else firstDockFocus
-                },
-        )
+                .graphicsLayer { alpha = pillAlpha },
+        ) {
+            if (showUpdatePill) {
+                CompactUpdateAvailablePill(
+                    updateState = appUpdateState,
+                    blurredBackdrop = blurredBackdrop,
+                    rootWidthPx = rootWidthPx,
+                    rootHeightPx = rootHeightPx,
+                    onClick = onTriggerAppUpdate,
+                    modifier = Modifier
+                        .focusRequester(updatePillFocus)
+                        .focusProperties {
+                            left = FocusRequester.Cancel
+                            right = statusPillFocus
+                            up = FocusRequester.Cancel
+                            down = if (activeTopShelf != null) topShelfFirstFocus else firstDockFocus
+                        },
+                )
+            }
+
+            CompactTvOsStatusPill(
+                timeText = timeText,
+                blurredBackdrop = blurredBackdrop,
+                rootWidthPx = rootWidthPx,
+                rootHeightPx = rootHeightPx,
+                onClick = onOpenControlCenter,
+                modifier = Modifier
+                    .focusRequester(statusPillFocus)
+                    .focusProperties {
+                        left = if (showUpdatePill) updatePillFocus else FocusRequester.Cancel
+                        right = FocusRequester.Cancel
+                        up = FocusRequester.Cancel
+                        down = if (activeTopShelf != null) topShelfFirstFocus else firstDockFocus
+                    },
+            )
+        }
 
         // Delicate centered tvOS 27 cue right above the Liquid Glass Dock (shown in pure wallpaper mode)
         if (showCenteredLabel) {
@@ -1218,6 +1251,121 @@ private fun TopShelfZone(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun CompactUpdateAvailablePill(
+    updateState: AppUpdateState,
+    blurredBackdrop: ImageBitmap?,
+    rootWidthPx: Float,
+    rootHeightPx: Float,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var focused by remember { mutableStateOf(false) }
+    var sawDown by remember { mutableStateOf(false) }
+
+    val scaleState = animateFloatAsState(
+        targetValue = if (focused) 1.07f else 1.0f,
+        animationSpec = TvOsTokens.focusSpring(),
+        label = "updatePillScale",
+    )
+    val textColor by animateColorAsState(
+        targetValue = if (focused) Color(0xFF0A0D14) else Color(0xF0FFFFFF),
+        animationSpec = tween(140),
+        label = "updatePillText",
+    )
+    val dotColor = when (updateState) {
+        is AppUpdateState.Available -> if (focused) Color(0xFF0A84FF) else TvOsColors.ActiveGreen
+        is AppUpdateState.Downloading, is AppUpdateState.Installing -> TvOsColors.AccentBlue
+        else -> TvOsColors.ActiveGreen
+    }
+    val label = when (updateState) {
+        is AppUpdateState.Available -> if (focused) "Обновить до v${updateState.version}" else "Обновление v${updateState.version}"
+        is AppUpdateState.Downloading -> "Загрузка ${updateState.percent}%"
+        is AppUpdateState.Installing -> "Установка…"
+        else -> ""
+    }
+    val pillShape = remember { RoundedCornerShape(50) }
+
+    Box(
+        modifier = modifier
+            .graphicsLayer {
+                val s = scaleState.value
+                scaleX = s
+                scaleY = s
+            }
+            .onFocusChanged {
+                focused = it.isFocused
+                if (!it.isFocused) sawDown = false
+            }
+            .onPreviewKeyEvent { ev ->
+                val native = ev.nativeKeyEvent
+                val isOk = native.keyCode == AndroidKeyEvent.KEYCODE_DPAD_CENTER ||
+                    native.keyCode == AndroidKeyEvent.KEYCODE_ENTER ||
+                    native.keyCode == AndroidKeyEvent.KEYCODE_NUMPAD_ENTER
+                if (!isOk) return@onPreviewKeyEvent false
+
+                when (native.action) {
+                    AndroidKeyEvent.ACTION_DOWN -> {
+                        if (native.repeatCount == 0) sawDown = true
+                        true
+                    }
+                    AndroidKeyEvent.ACTION_UP -> {
+                        val valid = sawDown
+                        sawDown = false
+                        if (valid) onClick()
+                        true
+                    }
+                    else -> false
+                }
+            }
+            .focusable(),
+    ) {
+        if (focused) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .clip(pillShape)
+                    .background(Color(0xF5F5F8FD))
+                    .border(1.2.dp, Color.White, pillShape),
+            )
+        } else {
+            LiquidGlassPanel(
+                shape = pillShape,
+                blurredBackdrop = blurredBackdrop,
+                rootWidthPx = rootWidthPx,
+                rootHeightPx = rootHeightPx,
+                darkTintAlpha = 0.28f,
+                frostAlpha = 0.16f,
+                shadowElevation = 12.dp,
+                borderWidth = 1.dp,
+                modifier = Modifier.matchParentSize(),
+            )
+        }
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(dotColor),
+            )
+            Text(
+                text = label,
+                color = textColor,
+                style = TvOsTypography.CardLabel.copy(
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Medium,
+                ),
+                maxLines = 1,
+            )
         }
     }
 }

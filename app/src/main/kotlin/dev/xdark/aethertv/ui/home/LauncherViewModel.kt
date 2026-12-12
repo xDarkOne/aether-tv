@@ -357,6 +357,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private var sleepTimerJob: Job? = null
     private var idleTimerJob: Job? = null
     private var toastJob: Job? = null
+    private var lastUpdateCheckAtMs: Long = 0L
 
     private val ruLocale = Locale.Builder().setLanguage("ru").setRegion("RU").build()
     private val timeFormat = SimpleDateFormat("HH:mm", ruLocale)
@@ -454,6 +455,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             val ver = AppUpdater.installedVersionName(getApplication())
             _state.update { it.copy(appVersionName = ver) }
             delay(8_000L)
+            lastUpdateCheckAtMs = System.currentTimeMillis()
             AppUpdater.checkForUpdates(getApplication(), silent = true)
         }
     }
@@ -626,6 +628,19 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         resetIdleTimer()
         viewModelScope.launch {
             inputController.releaseTvOutputForAndroid(force = firstResume)
+        }
+        // Silently re-check GitHub Releases every 4 hours when returning to Home (projector rarely reboots)
+        val curUpdate = _state.value.appUpdateState
+        if (lastUpdateCheckAtMs > 0L &&
+            now - lastUpdateCheckAtMs >= UPDATE_CHECK_INTERVAL_MS &&
+            curUpdate !is AppUpdateState.Downloading &&
+            curUpdate !is AppUpdateState.Installing &&
+            curUpdate !is AppUpdateState.Checking
+        ) {
+            lastUpdateCheckAtMs = now
+            viewModelScope.launch {
+                AppUpdater.checkForUpdates(getApplication(), silent = true)
+            }
         }
     }
 
@@ -1554,6 +1569,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
         viewModelScope.launch {
             showToast("Проверка обновлений на GitHub…")
+            lastUpdateCheckAtMs = System.currentTimeMillis()
             when (val res = AppUpdater.checkForUpdates(getApplication(), silent = false)) {
                 is AppUpdateState.Available -> showToast("Доступна версия v${res.version}! Нажмите ещё раз для установки")
                 is AppUpdateState.UpToDate -> showToast("Установлена последняя версия (v${res.currentVersion}) ✓")
@@ -2258,5 +2274,6 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         const val MAX_DOCK_SIZE = 6
         const val GRID_COLUMNS = 6
         private const val HIDE_EMPTY_INPUTS_KEY = "__hide_empty_hdmi__"
+        private const val UPDATE_CHECK_INTERVAL_MS = 4L * 60L * 60L * 1000L
     }
 }
