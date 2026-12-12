@@ -115,6 +115,15 @@ class AetherAccessibilityService : AccessibilityService() {
     private var receiversRegistered = false
     private var lastWindowsCheckAtMs = 0L
 
+    // Real-time zombie duplicate AccessibilityServiceConnection detector (Android 11 KeyEventDispatcher 500ms stall)
+    private var lastKeyEventTime = -1L
+    private var lastKeyDownTime = -1L
+    private var lastKeyAction = -1
+    private var lastKeyCode = -1
+    private var lastKeyScanCode = -1
+    private var lastKeyRepeatCount = -1
+    private var consecutiveStalledKeys = 0
+
     // Power-on stock launcher suppression window
     private var screenWentOff = false
     private var suppressStockUntil = 0L
@@ -226,6 +235,9 @@ class AetherAccessibilityService : AccessibilityService() {
                     voiceListeningActive = intent.getBooleanExtra(RemoteBridge.EXTRA_VOICE_LISTENING, false)
                     voiceListeningUpdatedAt = SystemClock.elapsedRealtime()
                 }
+                RemoteBridge.ACTION_DEDUP_REMOTE -> {
+                    scheduleDuplicateBindingGuard(delaysMs = longArrayOf(0L))
+                }
             }
         }
     }
@@ -326,11 +338,18 @@ class AetherAccessibilityService : AccessibilityService() {
                 addAction(RemoteBridge.ACTION_VOICE_RUN_TYPER)
                 addAction(RemoteBridge.ACTION_VOICE_SYSTEM_CMD)
                 addAction(RemoteBridge.ACTION_VOICE_LISTENING_STATE)
+                addAction(RemoteBridge.ACTION_DEDUP_REMOTE)
             }
             ContextCompat.registerReceiver(this, bridgeReceiver, bridgeFilter, ContextCompat.RECEIVER_NOT_EXPORTED)
             receiversRegistered = true
         }
         pushRemoteStateToUi()
+    }
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        keyFilterEnabled = false
+        resetKeyGestureState()
+        return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
@@ -446,6 +465,41 @@ class AetherAccessibilityService : AccessibilityService() {
     }
 
     override fun onKeyEvent(event: KeyEvent): Boolean {
+        // Real-time zombie duplicate-binding guard (Android 11 AccessibilityManagerService bug):
+        // When mBoundServices leaks 2 connections pointing to this service, KeyEventDispatcher
+        // delivers the exact same KeyEvent twice in a row AND stalls every key by 500ms (causing
+        // InputDispatcher to fire 3-4 runaway synthetic D-pad repeats on every single short press).
+        val eventTime = event.eventTime
+        if (eventTime > 0L) {
+            val isExactDuplicate = eventTime == lastKeyEventTime &&
+                event.downTime == lastKeyDownTime &&
+                event.action == lastKeyAction &&
+                event.keyCode == lastKeyCode &&
+                event.scanCode == lastKeyScanCode &&
+                event.repeatCount == lastKeyRepeatCount
+            val deliveryLagMs = SystemClock.uptimeMillis() - eventTime
+
+            lastKeyEventTime = eventTime
+            lastKeyDownTime = event.downTime
+            lastKeyAction = event.action
+            lastKeyCode = event.keyCode
+            lastKeyScanCode = event.scanCode
+            lastKeyRepeatCount = event.repeatCount
+
+            if (isExactDuplicate) {
+                triggerDuplicateBindingSelfHeal(reason = "exact_duplicate_key")
+                return false
+            }
+            if (deliveryLagMs >= 420L) {
+                if (++consecutiveStalledKeys >= 2) {
+                    consecutiveStalledKeys = 0
+                    scheduleDuplicateBindingGuard(delaysMs = longArrayOf(0L))
+                }
+            } else {
+                consecutiveStalledKeys = 0
+            }
+        }
+
         if (remoteServiceDisabledByUser || inSystemSensitiveUi) return false
 
         // Consume the matching ACTION_UP for any ACTION_DOWN swallowed by sleep-warning cancel or key capture
@@ -980,22 +1034,33 @@ class AetherAccessibilityService : AccessibilityService() {
      * triggers IBinder.DeathRecipient.binderDied() on all leaked connections so Android cleanly
      * rebinds exactly one healthy instance without disturbing the launcher UI or ViddaCecFix.
      */
-    private fun scheduleDuplicateBindingGuard() {
+    private fun scheduleDuplicateBindingGuard(delaysMs: LongArray = longArrayOf(2_000L, 6_000L, 12_000L)) {
         duplicateGuardJob?.cancel()
         duplicateGuardJob = scope.launch {
-            delay(2_000L)
-            if (remoteServiceDisabledByUser) return@launch
-            val bindingCount = RemoteBridge.countAetherAccessibilityBindings(this@AetherAccessibilityService)
-            if (bindingCount > 1) {
-                val tsFile = File(filesDir, "aether_a11y_dedup.ts")
-                val now = System.currentTimeMillis()
-                val last = runCatching { if (tsFile.isFile) tsFile.readText().trim().toLongOrNull() else null }.getOrNull() ?: 0L
-                if (now - last >= 60_000L) {
-                    runCatching { tsFile.writeText(now.toString()) }
-                    android.os.Process.killProcess(android.os.Process.myPid())
+            var elapsed = 0L
+            for (targetMs in delaysMs) {
+                val wait = (targetMs - elapsed).coerceAtLeast(0L)
+                if (wait > 0L) delay(wait)
+                elapsed = targetMs
+                if (remoteServiceDisabledByUser) return@launch
+                val bindingCount = RemoteBridge.countAetherAccessibilityBindings(this@AetherAccessibilityService)
+                if (bindingCount > 1) {
+                    triggerDuplicateBindingSelfHeal(reason = "bound_count_$bindingCount")
+                    return@launch
                 }
             }
         }
+    }
+
+    private fun triggerDuplicateBindingSelfHeal(reason: String) {
+        if (remoteServiceDisabledByUser) return
+        val tsFile = File(filesDir, "aether_a11y_dedup.ts")
+        val now = System.currentTimeMillis()
+        val last = runCatching { if (tsFile.isFile) tsFile.readText().trim().toLongOrNull() else null }.getOrNull() ?: 0L
+        if (now - last < 30_000L) return
+        runCatching { tsFile.writeText(now.toString()) }
+        android.util.Log.w("AetherA11y", "Zombie duplicate AccessibilityService binding detected ($reason); restarting :remote cleanly")
+        android.os.Process.killProcess(android.os.Process.myPid())
     }
 
     private fun readPrefsJson(): JSONObject? = runCatching {

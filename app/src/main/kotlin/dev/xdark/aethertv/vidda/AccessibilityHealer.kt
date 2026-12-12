@@ -36,9 +36,9 @@ object AccessibilityHealer {
     private const val VOICE_SERVICE_PKG = "org.vidda.googlevoicesearch"
     private const val HEAL_LOCK_FILE = "aether_a11y_heal.lock"
     private const val TOGGLE_TS_FILE = "aether_a11y_last_toggle.ts"
-    private const val TOGGLE_COOLDOWN_MS = 30_000L
-    private const val BIND_GRACE_WAIT_MS = 2_200L
-    private const val UNBIND_SETTLE_DELAY_MS = 1_200L
+    private const val TOGGLE_COOLDOWN_MS = 90_000L
+    private const val BIND_GRACE_WAIT_MS = 3_500L
+    private const val UNBIND_SETTLE_DELAY_MS = 1_400L
 
     private fun isToggleInCooldown(context: Context): Boolean {
         val f = File(context.applicationContext.filesDir, TOGGLE_TS_FILE)
@@ -123,8 +123,13 @@ object AccessibilityHealer {
         }
         val myComponent = "${appCtx.packageName}/${AetherAccessibilityService::class.java.name}"
 
-        // Already bound & running in system -> nothing to toggle
-        if (RemoteBridge.isAccessibilityEnabledInSystem(appCtx)) {
+        // Already bound & running in system -> nothing to toggle (but self-heal if duplicated!)
+        val liveBindings = RemoteBridge.countAetherAccessibilityBindings(appCtx)
+        if (liveBindings > 1) {
+            RemoteBridge.sendDedupRemote(appCtx)
+            return@withCrossProcessLock true
+        }
+        if (liveBindings == 1) {
             return@withCrossProcessLock true
         }
 
@@ -143,23 +148,29 @@ object AccessibilityHealer {
                 return@withCrossProcessLock RemoteBridge.isAccessibilityEnabledInSystem(appCtx)
             }
             delay(BIND_GRACE_WAIT_MS)
-            if (RemoteBridge.isAccessibilityEnabledInSystem(appCtx)) {
+            val afterWait = RemoteBridge.countAetherAccessibilityBindings(appCtx)
+            if (afterWait > 1) {
+                RemoteBridge.sendDedupRemote(appCtx)
+                return@withCrossProcessLock true
+            }
+            if (afterWait == 1) {
                 return@withCrossProcessLock true
             }
             markToggleAttempted(appCtx)
         }
 
-        // Tier 1: Zero-ADB direct Settings.Secure heal (works immediately on cold/hard boot & STR wake)
+        // Tier 1: Zero-ADB direct Settings.Secure heal (works immediately on cold/hard boot & STR wake).
+        // CRITICAL: Never fall through to Tier 2 ADB toggle right after Tier 1 succeeded in writing
+        // Settings.Secure — two back-to-back toggles create a zombie duplicate binding in Android 11!
         val hasWriteSecure = appCtx.checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS) ==
             PackageManager.PERMISSION_GRANTED
         if (hasWriteSecure && healDirectly(appCtx, myComponent)) {
-            delay(1_200L)
-            if (RemoteBridge.isAccessibilityEnabledInSystem(appCtx)) {
-                return@withCrossProcessLock true
-            }
+            delay(2_500L)
+            return@withCrossProcessLock RemoteBridge.isAccessibilityEnabledInSystem(appCtx)
         }
 
         // Tier 2: Local ADB fallback + bootstrap WRITE_SECURE_SETTINGS & RECORD_AUDIO for future boots
+        markToggleAttempted(appCtx)
         val adb = LocalAdbClient(appCtx)
         val enabled = adb.enableAccessibilityService(
             packageName = appCtx.packageName,

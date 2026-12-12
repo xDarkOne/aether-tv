@@ -21,6 +21,7 @@ object RemoteBridge {
     const val ACTION_VOICE_SYSTEM_CMD = "dev.xdark.aethertv.action.VOICE_SYSTEM_CMD"
     const val ACTION_VOICE_LISTENING_STATE = "dev.xdark.aethertv.action.VOICE_LISTENING_STATE"
     const val ACTION_VOICE_STOP_LISTENING = "dev.xdark.aethertv.action.VOICE_STOP_LISTENING"
+    const val ACTION_DEDUP_REMOTE = "dev.xdark.aethertv.action.DEDUP_REMOTE"
 
     // Voice -> Keyboard / UI
     const val ACTION_DICTATE_RESULT = "dev.xdark.aethertv.action.DICTATE_RESULT"
@@ -115,6 +116,10 @@ object RemoteBridge {
 
     fun sendVoiceStopListening(context: Context) {
         context.sendBroadcast(Intent(ACTION_VOICE_STOP_LISTENING).setPackage(context.packageName))
+    }
+
+    fun sendDedupRemote(context: Context) {
+        context.sendBroadcast(Intent(ACTION_DEDUP_REMOTE).setPackage(context.packageName))
     }
 
     fun broadcastRemoteState(
