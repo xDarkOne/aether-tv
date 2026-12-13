@@ -96,11 +96,10 @@ fun AppContextMenu(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Black.copy(alpha = 0.44f))
-                .focusGroup()
                 .focusProperties {
-                    canFocus = app != null
                     onExit = { cancelFocusChange() }
                 }
+                .focusGroup()
                 .onPreviewKeyEvent { ev ->
                     val native = ev.nativeKeyEvent
                     if (native.action == AndroidKeyEvent.ACTION_DOWN &&

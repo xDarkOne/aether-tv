@@ -153,13 +153,15 @@ fun AllAppsOverlay(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Black.copy(alpha = 0.70f))
-                .focusGroup()
                 .focusProperties {
-                    canFocus = visible && !isObscuredByModal
+                    onEnter = {
+                        if (!visible || isObscuredByModal) cancelFocusChange()
+                    }
                     onExit = {
-                        if (!isObscuredByModal) cancelFocusChange()
+                        if (visible && !isObscuredByModal) cancelFocusChange()
                     }
                 }
+                .focusGroup()
                 .onPreviewKeyEvent { ev ->
                     if (isObscuredByModal) return@onPreviewKeyEvent false
                     val native = ev.nativeKeyEvent

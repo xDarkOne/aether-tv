@@ -252,10 +252,10 @@ fun RemoteButtonsOverlay(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Black.copy(alpha = 0.72f))
-                .focusGroup()
                 .focusProperties {
                     onExit = { cancelFocusChange() }
                 }
+                .focusGroup()
                 .onPreviewKeyEvent { ev ->
                     val native = ev.nativeKeyEvent
                     if (native.action == AndroidKeyEvent.ACTION_UP &&

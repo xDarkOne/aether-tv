@@ -225,11 +225,12 @@ fun ControlCenterOverlay(
             modifier = Modifier
                 .fillMaxSize()
                 .background(drawerScrim)
-                .focusGroup()
                 .focusProperties {
-                    canFocus = visible
-                    onExit = { cancelFocusChange() }
+                    onExit = {
+                        if (visible) cancelFocusChange()
+                    }
                 }
+                .focusGroup()
                 .onPreviewKeyEvent { ev ->
                     val native = ev.nativeKeyEvent
                     if (native.action == AndroidKeyEvent.ACTION_DOWN) {

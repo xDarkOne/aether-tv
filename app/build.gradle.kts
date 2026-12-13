@@ -12,8 +12,8 @@ android {
         applicationId = "dev.xdark.aethertv"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 21
-        versionName = "1.2.8"
+        versionCode = 22
+        versionName = "1.2.9"
         ndk {
             abiFilters += "arm64-v8a"
         }
