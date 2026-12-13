@@ -287,13 +287,17 @@ class AetherAccessibilityService : AccessibilityService() {
         cecThermalMonitor = ViddaCecThermalMonitor(
             localAdb = localAdb,
             scope = scope,
-            onCecAudioStatus = { volume, muted, isPostSettleSync ->
+            onCecAudioStatus = { volume, muted, isSilentSync ->
                 if (cecVolumeOsdEnabled) {
-                    systemOsdOverlay.showCecVolume(
-                        volume = volume,
-                        muted = muted,
-                        onlyIfVisibleOrDifferent = isPostSettleSync,
-                    )
+                    if (isSilentSync) {
+                        systemOsdOverlay.syncCecVolumeSilently(volume = volume, muted = muted)
+                    } else {
+                        systemOsdOverlay.showCecVolume(
+                            volume = volume,
+                            muted = muted,
+                            onlyIfVisibleOrDifferent = false,
+                        )
+                    }
                 }
             },
             onArcVolumeStep = { isUp ->
@@ -636,6 +640,7 @@ class AetherAccessibilityService : AccessibilityService() {
                 KeyEvent.KEYCODE_VOLUME_DOWN -> if (!arcActive) systemOsdOverlay.onRemoteVolumeKey(-1, false)
                 KeyEvent.KEYCODE_VOLUME_MUTE -> {
                     systemOsdOverlay.onRemoteVolumeKey(0, true)
+                    if (arcActive) cecThermalMonitor.scheduleQuietPostSettleSync()
                 }
             }
         }

@@ -134,6 +134,18 @@ class ViddaCecThermalMonitor(
     private var lastArcSeenAtMs = 0L
     @Volatile
     private var lastPollSentAtMs = 0L
+    @Volatile
+    private var lastRealCecSyncAtMs = 0L
+    @Volatile
+    private var cecPingInProgress = false
+    @Volatile
+    private var lastCecPingEndAtMs = 0L
+    @Volatile
+    private var arcKeyHeld = false
+    @Volatile
+    private var lastArcPressAtMs = 0L
+    @Volatile
+    private var lastArcActivityAtMs = 0L
 
     // Stateful C2 Ultra CEC RxCmd parser (Report Audio Status = 0x7A -> first payload byte at line 2005)
     private var expectingAudioStatusPayload = false
@@ -171,9 +183,16 @@ class ViddaCecThermalMonitor(
         }
     }
 
-    /** Schedule a gentle post-settle 0x71 verification (e.g. after Mute key). */
-    fun schedulePostSettleSync() {
-        scheduleAudioStatusPoll(delayMs = POST_SETTLE_POLL_DELAY_MS, silent = false)
+    /**
+     * Schedule a single quiet, collision-free OP 0x71 <GiveAudioStatus> verification after volume
+     * settles and strictly outside Hisense CECRunTimePing windows.
+     */
+    fun scheduleQuietPostSettleSync() {
+        scheduleAudioStatusPoll(
+            delayMs = QUIET_SYNC_DELAY_MS,
+            silent = true,
+            minCooldownMs = QUIET_SYNC_COOLDOWN_MS,
+        )
     }
 
     fun onScreenOff() {
@@ -184,6 +203,12 @@ class ViddaCecThermalMonitor(
         monitorJob?.cancel()
         monitorJob = null
         lastArcSeenAtMs = 0L
+        lastRealCecSyncAtMs = 0L
+        cecPingInProgress = false
+        lastCecPingEndAtMs = 0L
+        arcKeyHeld = false
+        lastArcPressAtMs = 0L
+        lastArcActivityAtMs = 0L
         ViddaTelemetryHub.clearCecVolume()
         ViddaTelemetryHub.setStreamConnected(false)
     }
@@ -206,26 +231,48 @@ class ViddaCecThermalMonitor(
         ViddaTelemetryHub.setStreamConnected(false)
     }
 
-    private fun scheduleAudioStatusPoll(delayMs: Long, silent: Boolean) {
+    private fun scheduleAudioStatusPoll(
+        delayMs: Long,
+        silent: Boolean,
+        minCooldownMs: Long = MIN_POLL_COOLDOWN_MS,
+    ) {
         if (!wantStream) return
         audioPollJob?.cancel()
         audioPollJob = scope.launch(Dispatchers.IO) {
             delay(delayMs)
             if (!isActive || !wantStream) return@launch
-            // Respect minimum 2.5s cooldown between our own 0x71 queries so MI_CEC IRQ rate stays minimal
             val elapsedSinceLast = System.currentTimeMillis() - lastPollSentAtMs
-            if (elapsedSinceLast < MIN_POLL_COOLDOWN_MS) {
-                delay(MIN_POLL_COOLDOWN_MS - elapsedSinceLast)
+            if (elapsedSinceLast < minCooldownMs) {
+                delay(minCooldownMs - elapsedSinceLast)
             }
             if (!isActive || !wantStream) return@launch
+
+            // Wait for a guaranteed quiet CEC window (no recent ARC key presses & outside CECRunTimePing)
+            // so OP 0x71 never collides with Hisense TVMW on /dev/mik!cec.
+            val waitDeadlineMs = System.currentTimeMillis() + MAX_SAFE_WINDOW_WAIT_MS
+            while (isActive && wantStream) {
+                val nowCheck = System.currentTimeMillis()
+                val extraWait = computeSafeCecSendDelayMs(
+                    nowMs = nowCheck,
+                    pingInProgress = cecPingInProgress,
+                    lastPingEndMs = lastCecPingEndAtMs,
+                    lastArcActivityMs = lastArcActivityAtMs,
+                )
+                if (extraWait <= 0L || nowCheck >= waitDeadlineMs) break
+                delay(extraWait.coerceAtMost(waitDeadlineMs - nowCheck))
+            }
+            if (!isActive || !wantStream) return@launch
+            // Abort if user started pressing volume again while we waited for the quiet window
+            if (System.currentTimeMillis() - lastArcActivityAtMs < ARC_QUIET_SETTLE_MS) return@launch
+
             val now = System.currentTimeMillis()
             lastPollSentAtMs = now
             if (silent) {
-                silentPollUntilMs = now + 1_500L
+                silentPollUntilMs = now + 2_000L
                 postSettlePollUntilMs = 0L
             } else {
                 silentPollUntilMs = 0L
-                postSettlePollUntilMs = now + 1_500L
+                postSettlePollUntilMs = now + 2_000L
             }
             MikCecBridge.requestAudioStatus()
         }
@@ -316,22 +363,51 @@ class ViddaCecThermalMonitor(
     private fun parseArcKeyLine(line: String) {
         // Only react to successful ARC volume commands (result=: 0) to guarantee exact +/-1 sync
         val match = ARC_VOLUME_KEY_REGEX.find(line) ?: return
-        lastArcSeenAtMs = System.currentTimeMillis()
+        val now = System.currentTimeMillis()
+        lastArcSeenAtMs = now
+        lastArcActivityAtMs = now
         val isUp = match.groupValues[1] == "1"
         val isPress = match.groupValues[2] == "1"
+        val prevVol = ViddaTelemetryHub.state.value.cecVolume
         if (isPress) {
+            val shouldVerify = shouldScheduleQuietArcVerify(
+                wasKeyHeld = arcKeyHeld,
+                msSinceLastPress = if (lastArcPressAtMs > 0L) now - lastArcPressAtMs else Long.MAX_VALUE,
+                currentVolume = prevVol,
+                msSinceLastRealSync = if (lastRealCecSyncAtMs > 0L) now - lastRealCecSyncAtMs else Long.MAX_VALUE,
+            )
+            arcKeyHeld = true
+            lastArcPressAtMs = now
             onArcVolumeStep(isUp)
-        }
-        // Stay 100% passive on /dev/mik!cec while adjusting volume!
-        // Injecting raw OP 0x71 via /dev/mik!cec after volume presses can collide with Hisense TVMW
-        // and cause a brief ARC audio dropout. Only perform a single delayed bootstrap query if
-        // the soundbar's baseline volume has never been learned yet (e.g. soundbar powered on late).
-        if (ViddaTelemetryHub.state.value.cecVolume == null) {
-            scheduleAudioStatusPoll(delayMs = 3_500L, silent = false)
+            if (prevVol == null) {
+                scheduleAudioStatusPoll(delayMs = 3_500L, silent = false)
+            } else if (shouldVerify) {
+                // Re-sync silently AFTER volume bursts/overlaps (e.g. rapid presses where soundbar
+                // debounces one CEC 0x44 frame) strictly inside a clean window outside CECRunTimePing.
+                scheduleQuietPostSettleSync()
+            }
+        } else {
+            arcKeyHeld = false
+            // If a quiet verify was already scheduled during a burst, push its deadline forward
+            // so it always fires after the final Release + quiet settle period.
+            if (audioPollJob?.isActive == true) {
+                scheduleQuietPostSettleSync()
+            }
         }
     }
 
     private fun parseCecLine(line: String) {
+        // Track Hisense CECRunTimePing (~2.4s burst every ~12.5s) so our rare OP 0x71 queries
+        // always execute in the ~9.5s completely idle window after `runtime ping end`.
+        if (line.contains("runtime ping start", ignoreCase = true)) {
+            cecPingInProgress = true
+            return
+        }
+        if (line.contains("runtime ping end", ignoreCase = true)) {
+            cecPingInProgress = false
+            lastCecPingEndAtMs = System.currentTimeMillis()
+            return
+        }
         // Passive detection of connected HDMI ARC Audio System (LA:5) from Hisense runtime ping
         if (line.contains("cec device LA:5 is alive", ignoreCase = true)) {
             lastArcSeenAtMs = System.currentTimeMillis()
@@ -366,15 +442,10 @@ class ViddaCecThermalMonitor(
                     if (volume in 0..100) {
                         val now = System.currentTimeMillis()
                         lastArcSeenAtMs = now
-                        val prev = ViddaTelemetryHub.state.value
+                        lastRealCecSyncAtMs = now
                         ViddaTelemetryHub.updateCecAudio(volume, muted)
-                        val isSilentSync = now < silentPollUntilMs
-                        val isPostSettle = now < postSettlePollUntilMs
-                        val changedFromKnown = prev.cecVolume != null &&
-                            (prev.cecVolume != volume || prev.cecMuted != muted)
-                        if (!isSilentSync || changedFromKnown) {
-                            onCecAudioStatus(volume, muted, isPostSettle)
-                        }
+                        val isSilentSync = now < silentPollUntilMs || now < postSettlePollUntilMs
+                        onCecAudioStatus(volume, muted, isSilentSync)
                     }
                 }
             }
@@ -412,9 +483,61 @@ class ViddaCecThermalMonitor(
         }
     }.getOrNull()
 
-    private companion object {
-        const val POST_SETTLE_POLL_DELAY_MS = 1_600L
+    internal companion object {
         const val MIN_POLL_COOLDOWN_MS = 2_500L
+        const val QUIET_SYNC_DELAY_MS = 3_500L
+        const val QUIET_SYNC_COOLDOWN_MS = 15_000L
+        const val ARC_QUIET_SETTLE_MS = 3_000L
+        const val RAPID_PRESS_THRESHOLD_MS = 320L
+        const val PERIODIC_VERIFY_STALE_MS = 300_000L
+        const val PING_END_GUARD_MS = 400L
+        const val PING_IDLE_SAFE_WINDOW_MS = 8_500L
+        const val PING_POLL_STEP_MS = 350L
+        const val MAX_SAFE_WINDOW_WAIT_MS = 6_000L
+
+        internal fun shouldScheduleQuietArcVerify(
+            wasKeyHeld: Boolean,
+            msSinceLastPress: Long,
+            currentVolume: Int?,
+            msSinceLastRealSync: Long,
+        ): Boolean {
+            if (currentVolume == null) return true
+            if (wasKeyHeld) return true
+            if (msSinceLastPress < RAPID_PRESS_THRESHOLD_MS) return true
+            if (currentVolume <= 1 || currentVolume >= 99) return true
+            if (msSinceLastRealSync >= PERIODIC_VERIFY_STALE_MS) return true
+            return false
+        }
+
+        internal fun computeSafeCecSendDelayMs(
+            nowMs: Long,
+            pingInProgress: Boolean,
+            lastPingEndMs: Long,
+            lastArcActivityMs: Long,
+        ): Long {
+            if (lastArcActivityMs > 0L) {
+                val sinceArc = nowMs - lastArcActivityMs
+                if (sinceArc < ARC_QUIET_SETTLE_MS) {
+                    return (ARC_QUIET_SETTLE_MS - sinceArc).coerceAtLeast(100L)
+                }
+            }
+            if (pingInProgress) {
+                return PING_POLL_STEP_MS
+            }
+            if (lastPingEndMs > 0L) {
+                val sincePingEnd = nowMs - lastPingEndMs
+                if (sincePingEnd in 0 until PING_END_GUARD_MS) {
+                    return PING_END_GUARD_MS - sincePingEnd
+                }
+                // Next CECRunTimePing starts ~10s after the previous ping ended; if we are close
+                // to the start of the next ping (>8.5s since ping end), wait for it to finish.
+                if (sincePingEnd in PING_IDLE_SAFE_WINDOW_MS until 13_500L) {
+                    return PING_POLL_STEP_MS
+                }
+            }
+            return 0L
+        }
+
         val CEC_OPCODE_7A_REGEX = Regex("""Opcode\s*=:\s*7A\b""", RegexOption.IGNORE_CASE)
         val CEC_PAYLOAD_REGEX = Regex("""Cec_process_rxcmd[\s:]+(?:2005|2576)\]\s*(0x[0-9a-fA-F]+|\d+)""")
         val ARC_VOLUME_KEY_REGEX = Regex("""hsTVsetArcVolumeControl\s+result=:\s*0,\s*sIsVolumeUp=:\s*([01])\s*,sIsPress=:\s*([01])""")

@@ -103,6 +103,27 @@ class ViddaSystemOsdOverlay(private val context: Context) {
     }
 
     /**
+     * Quietly reconciles internal volume baseline with a real CEC OP 0x7A <ReportAudioStatus>
+     * reply without popping the OSD pill up if it is already hidden. If the pill is currently
+     * visible on screen, updates its digits/bar smoothly in place.
+     */
+    fun syncCecVolumeSilently(volume: Int, muted: Boolean) {
+        if (destroyed) return
+        val clamped = volume.coerceIn(0, 100)
+        displayedVolume = clamped
+        displayedFromCec = true
+        displayedAtMs = System.currentTimeMillis()
+        if (!volumeVisible) return
+        handler.post {
+            if (destroyed || !volumeVisible) return@post
+            volumeIconView?.text = if (muted || clamped == 0) "🔇" else "🔊"
+            volumeBar?.progress = if (muted) 0 else clamped
+            volumeValueView?.text = if (muted) "MUTE" else "$clamped"
+            volumeValueView?.setTextColor(if (muted) Color.parseColor("#FFFF6961") else Color.WHITE)
+        }
+    }
+
+    /**
      * Exact +/-1 step driven solely by successful `hsTVsetArcVolumeControl result=: 0, sIsPress=:1`.
      * Updates ViddaTelemetryHub optimistically so subsequent presses step cleanly by exactly 1,
      * and never falls back to Android STREAM_MUSIC (which Hisense pins at 15 during ARC).
