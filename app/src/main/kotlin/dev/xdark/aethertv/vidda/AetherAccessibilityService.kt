@@ -1058,17 +1058,20 @@ class AetherAccessibilityService : AccessibilityService() {
     private var duplicateGuardJob: Job? = null
 
     /**
-     * Guards against Android 11 AccessibilityManagerService leaking a zombie duplicate
-     * AccessibilityServiceConnection in mBoundServices (which stalls KeyEventDispatcher by 500ms
-     * per key event and causes runaway D-pad repeats). Killing ONLY our isolated :remote process
-     * triggers IBinder.DeathRecipient.binderDied() on all leaked connections so Android cleanly
-     * rebinds exactly one healthy instance without disturbing the launcher UI or ViddaCecFix.
+     * Guards against two Android 11 AccessibilityManagerService bugs that stall KeyEventDispatcher
+     * by 500ms per key event and cause runaway D-pad repeats:
+     * 1. Duplicate connections in `Bound services` (count > 1).
+     * 2. Zombie entry in `Crashed services` alongside a live `Bound services` entry (happens after
+     *    Hisense STR sleep kills `:remote`, leaving KeyEventDispatcher broken even when bound count == 1).
+     *
+     * Fixes both cleanly via AccessibilityHealer.rebindCleanly() (OFF -> 2.5s -> ON), never calling
+     * Process.killProcess() which itself puts the service into `Crashed services`.
      */
-    private fun scheduleDuplicateBindingGuard(delaysMs: LongArray = longArrayOf(2_000L, 6_000L, 12_000L)) {
+    private fun scheduleDuplicateBindingGuard(delaysMs: LongArray = longArrayOf(4_000L, 12_000L)) {
         duplicateGuardJob?.cancel()
         duplicateGuardJob = scope.launch {
             var elapsed = 0L
-            for (targetMs in delaysMs) {
+            for ((idx, targetMs) in delaysMs.withIndex()) {
                 val wait = (targetMs - elapsed).coerceAtLeast(0L)
                 if (wait > 0L) delay(wait)
                 elapsed = targetMs
@@ -1078,19 +1081,29 @@ class AetherAccessibilityService : AccessibilityService() {
                     triggerDuplicateBindingSelfHeal(reason = "bound_count_$bindingCount")
                     return@launch
                 }
+                // On the final check (or immediate check), inspect dumpsys accessibility to also catch
+                // the Android 11 `Crashed services` + `Bound services == 1` 500ms stall state.
+                if (idx == delaysMs.lastIndex) {
+                    val health = AccessibilityHealer.checkDumpsysHealth(this@AetherAccessibilityService)
+                    if (health != null && health.needsCleanRebind) {
+                        val reason = if (health.inCrashedServices) {
+                            "crashed_services_present"
+                        } else {
+                            "dumpsys_bound_${health.boundAetherCount}"
+                        }
+                        triggerDuplicateBindingSelfHeal(reason = reason)
+                        return@launch
+                    }
+                }
             }
         }
     }
 
     private fun triggerDuplicateBindingSelfHeal(reason: String) {
         if (remoteServiceDisabledByUser) return
-        val tsFile = File(filesDir, "aether_a11y_dedup.ts")
-        val now = System.currentTimeMillis()
-        val last = runCatching { if (tsFile.isFile) tsFile.readText().trim().toLongOrNull() else null }.getOrNull() ?: 0L
-        if (now - last < 30_000L) return
-        runCatching { tsFile.writeText(now.toString()) }
-        android.util.Log.w("AetherA11y", "Zombie duplicate AccessibilityService binding detected ($reason); restarting :remote cleanly")
-        android.os.Process.killProcess(android.os.Process.myPid())
+        scope.launch {
+            AccessibilityHealer.rebindCleanly(this@AetherAccessibilityService, reason)
+        }
     }
 
     private fun readPrefsJson(): JSONObject? = runCatching {

@@ -37,8 +37,71 @@ object AccessibilityHealer {
     private const val HEAL_LOCK_FILE = "aether_a11y_heal.lock"
     private const val TOGGLE_TS_FILE = "aether_a11y_last_toggle.ts"
     private const val TOGGLE_COOLDOWN_MS = 90_000L
-    private const val BIND_GRACE_WAIT_MS = 3_500L
-    private const val UNBIND_SETTLE_DELAY_MS = 1_400L
+    private const val BIND_GRACE_WAIT_MS = 9_000L
+    private const val UNBIND_SETTLE_DELAY_MS = 2_500L
+
+    data class DumpsysHealth(
+        val boundAetherCount: Int,
+        val inCrashedServices: Boolean,
+    ) {
+        val needsCleanRebind: Boolean
+            get() = boundAetherCount > 1 || inCrashedServices
+    }
+
+    internal fun parseAccessibilityDumpsysHealth(
+        output: String,
+        packageName: String = "dev.xdark.aethertv",
+    ): DumpsysHealth? {
+        if (!output.contains("Bound services:")) return null
+        val boundSection = output.substringAfter("Bound services:", "")
+            .substringBefore("Enabled services:")
+        val boundCount = Regex("""Service\[label=Aether TV\b""").findAll(boundSection).count()
+        val crashedLine = output.lineSequence()
+            .firstOrNull { it.trimStart().startsWith("Crashed services:") }
+            .orEmpty()
+        val inCrashed = crashedLine.contains(packageName)
+        return DumpsysHealth(boundAetherCount = boundCount, inCrashedServices = inCrashed)
+    }
+
+    suspend fun checkDumpsysHealth(context: Context): DumpsysHealth? = withContext(Dispatchers.IO) {
+        val appCtx = context.applicationContext
+        val res = LocalAdbClient(appCtx).shell(
+            command = "dumpsys accessibility | grep -A 12 \"Bound services:\"",
+            offerKey = false,
+            timeoutMillis = 3_000,
+        )
+        if (res is AdbShellResult.Ok) {
+            parseAccessibilityDumpsysHealth(res.output, appCtx.packageName)
+        } else {
+            null
+        }
+    }
+
+    /**
+     * Cleanly clears Android 11 AccessibilityManagerService `Crashed services` entries and
+     * duplicate `mBoundServices` bindings via a single guarded OFF -> 2.5s -> ON toggle
+     * (never uses Process.killProcess, which itself puts the service into Crashed services!).
+     */
+    suspend fun rebindCleanly(context: Context, reason: String): Boolean = withCrossProcessLock(context) {
+        val appCtx = context.applicationContext
+        if (isDisabledByUser(appCtx)) return@withCrossProcessLock false
+        if (isToggleInCooldown(appCtx)) return@withCrossProcessLock false
+        markToggleAttempted(appCtx)
+        android.util.Log.w("AetherHealer", "Clean AccessibilityService rebind triggered ($reason)")
+
+        val myComponent = "${appCtx.packageName}/${AetherAccessibilityService::class.java.name}"
+        val hasWriteSecure = appCtx.checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS) ==
+            PackageManager.PERMISSION_GRANTED
+        if (hasWriteSecure && healDirectly(appCtx, myComponent)) {
+            delay(2_500L)
+            return@withCrossProcessLock RemoteBridge.isAccessibilityEnabledInSystem(appCtx)
+        }
+        val adb = LocalAdbClient(appCtx)
+        adb.enableAccessibilityService(
+            packageName = appCtx.packageName,
+            serviceClassName = AetherAccessibilityService::class.java.name,
+        )
+    }
 
     private fun isToggleInCooldown(context: Context): Boolean {
         val f = File(context.applicationContext.filesDir, TOGGLE_TS_FILE)
@@ -126,7 +189,14 @@ object AccessibilityHealer {
         // Already bound & running in system -> nothing to toggle (but self-heal if duplicated!)
         val liveBindings = RemoteBridge.countAetherAccessibilityBindings(appCtx)
         if (liveBindings > 1) {
-            RemoteBridge.sendDedupRemote(appCtx)
+            if (!isToggleInCooldown(appCtx)) {
+                markToggleAttempted(appCtx)
+                val hasWriteSecure = appCtx.checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS) ==
+                    PackageManager.PERMISSION_GRANTED
+                if (hasWriteSecure) {
+                    healDirectly(appCtx, myComponent)
+                }
+            }
             return@withCrossProcessLock true
         }
         if (liveBindings == 1) {
@@ -150,7 +220,12 @@ object AccessibilityHealer {
             delay(BIND_GRACE_WAIT_MS)
             val afterWait = RemoteBridge.countAetherAccessibilityBindings(appCtx)
             if (afterWait > 1) {
-                RemoteBridge.sendDedupRemote(appCtx)
+                markToggleAttempted(appCtx)
+                val hasWriteSecure = appCtx.checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS) ==
+                    PackageManager.PERMISSION_GRANTED
+                if (hasWriteSecure) {
+                    healDirectly(appCtx, myComponent)
+                }
                 return@withCrossProcessLock true
             }
             if (afterWait == 1) {

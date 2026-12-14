@@ -37,4 +37,50 @@ class AccessibilityValidationTest {
         assertEquals(emptyList<String>(), parse("null"))
         assertEquals(emptyList<String>(), parse("   "))
     }
+
+    @Test
+    fun detectsHealthySingleBindingAndEmptyCrashedServices() {
+        val dump = """
+            Bound services:{Service[label=Vidda CEC Fix, capabilities=0],
+                            Service[label=Aether TV, capabilities=9]}
+            Enabled services:{{dev.vidda.cecfix/dev.vidda.cecfix.CecFixAccessibilityService}, {dev.xdark.aethertv/dev.xdark.aethertv.vidda.AetherAccessibilityService}}
+            Binding services:{}
+            Crashed services:{}
+        """.trimIndent()
+        val health = AccessibilityHealer.parseAccessibilityDumpsysHealth(dump)
+        assertNotNull(health)
+        assertEquals(1, health!!.boundAetherCount)
+        assertEquals(false, health.inCrashedServices)
+        assertEquals(false, health.needsCleanRebind)
+    }
+
+    @Test
+    fun detectsCrashedServicesZombieWithSingleBoundService() {
+        val dump = """
+            Bound services:{Service[label=Aether TV, capabilities=9],
+                            Service[label=Vidda CEC Fix, capabilities=0]}
+            Enabled services:{{dev.xdark.aethertv/dev.xdark.aethertv.vidda.AetherAccessibilityService}}
+            Binding services:{}
+            Crashed services:{{dev.xdark.aethertv/dev.xdark.aethertv.vidda.AetherAccessibilityService}}
+        """.trimIndent()
+        val health = AccessibilityHealer.parseAccessibilityDumpsysHealth(dump)
+        assertNotNull(health)
+        assertEquals(1, health!!.boundAetherCount)
+        assertEquals(true, health.inCrashedServices)
+        assertEquals(true, health.needsCleanRebind)
+    }
+
+    @Test
+    fun detectsDuplicateBoundServices() {
+        val dump = """
+            Bound services:{Service[label=Aether TV, capabilities=9],
+                            Service[label=Aether TV, capabilities=9]}
+            Enabled services:{{dev.xdark.aethertv/dev.xdark.aethertv.vidda.AetherAccessibilityService}}
+            Crashed services:{}
+        """.trimIndent()
+        val health = AccessibilityHealer.parseAccessibilityDumpsysHealth(dump)
+        assertNotNull(health)
+        assertEquals(2, health!!.boundAetherCount)
+        assertEquals(true, health.needsCleanRebind)
+    }
 }
