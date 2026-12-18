@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
 import dev.xdark.aethertv.model.AdbStatus
+import dev.xdark.aethertv.platform.ProjectorPlatform
 import dev.xdark.aethertv.ui.theme.TvOsColors
 import dev.xdark.aethertv.voice.VoiceApkInstallState
 import dev.xdark.aethertv.voice.VoiceServiceStatus
@@ -115,6 +116,7 @@ private enum class SetupStep(
 @Composable
 fun SetupWizardOverlay(
     visible: Boolean,
+    platform: ProjectorPlatform = ProjectorPlatform.VIDDA,
     adbStatus: AdbStatus,
     accessibilityActive: Boolean,
     isAetherSystemImeActive: Boolean,
@@ -139,8 +141,18 @@ fun SetupWizardOverlay(
         enter = fadeIn(tween(170)),
         exit = fadeOut(tween(120)),
     ) {
-        var stepIndex by remember { mutableIntStateOf(0) }
-        val step = SetupStep.entries[stepIndex]
+        val isVidda = platform == ProjectorPlatform.VIDDA
+        val isJmgo = platform == ProjectorPlatform.JMGO
+        val supportsGoogleVoice = isVidda || isJmgo
+        val visibleSteps = remember(isVidda, isJmgo) {
+            when {
+                isVidda -> SetupStep.entries
+                isJmgo -> listOf(SetupStep.WELCOME, SetupStep.REMOTE, SetupStep.KEYBOARD, SetupStep.VOICE)
+                else -> listOf(SetupStep.WELCOME, SetupStep.KEYBOARD, SetupStep.VOICE)
+            }
+        }
+        var stepIndex by remember(isVidda) { mutableIntStateOf(0) }
+        val step = visibleSteps[stepIndex.coerceIn(0, visibleSteps.lastIndex)]
         val primaryBtnFocus = remember { FocusRequester() }
         val voiceApkBtnFocus = remember { FocusRequester() }
         val secondaryBtnFocus = remember { FocusRequester() }
@@ -163,8 +175,38 @@ fun SetupWizardOverlay(
             SetupStep.ADB -> adbStatus == AdbStatus.CONNECTED
             SetupStep.REMOTE -> accessibilityActive
             SetupStep.KEYBOARD -> isAetherSystemImeActive
-            SetupStep.VOICE -> (voiceServiceStatus.installed && voiceServiceStatus.hasRecordAudio) ||
-                voskModelState is VoskModelState.Ready
+            SetupStep.VOICE -> if (supportsGoogleVoice) {
+                (voiceServiceStatus.installed && voiceServiceStatus.hasRecordAudio) ||
+                    (hasAppMicPerm && voskModelState is VoskModelState.Ready)
+            } else {
+                hasAppMicPerm && voskModelState is VoskModelState.Ready
+            }
+        }
+
+        fun stepTitle(s: SetupStep): String = when {
+            isJmgo && s == SetupStep.REMOTE -> "Основной лаунчер"
+            else -> s.title
+        }
+
+        fun stepHeadline(s: SetupStep): String = when {
+            isJmgo && s == SetupStep.REMOTE -> "Aether TV по умолчанию на JMGO"
+            else -> s.headline
+        }
+
+        fun stepDescription(s: SetupStep): String = when {
+            isJmgo && s == SetupStep.WELCOME ->
+                "Обнаружен проектор JMGO. Ненужные модули Vidda (локальный ADB 5555, пульт Hisense и CEC-монитор) отключены автоматически, а HDMI 1/2 и перехват кнопки Home работают нативно."
+            isJmgo && s == SetupStep.REMOTE ->
+                "Назначает Aether TV лаунчером по умолчанию через штатный механизм JMGO (без ADB и без удаления стоковой оболочки). Кнопки Home и Микрофон сразу заработают в Aether TV; отключить можно в 1 клик в настройках."
+            isJmgo && s == SetupStep.VOICE ->
+                "Онлайн-распознавание через Google Voice (Katniss) + опциональный офлайн Vosk (~46 МБ). Короткое нажатие микрофона — команды, удержание — поиск внутри текущего приложения."
+            !isVidda && s == SetupStep.WELCOME ->
+                "Обнаружен проектор ${platform.displayName}. Модули Vidda (локальный ADB 5555, пульт Hisense и CEC-монитор) отключены автоматически. Настроим клавиатуру и офлайн голосовой поиск за 2 шага."
+            !isVidda && s == SetupStep.KEYBOARD ->
+                "Удобная клавиатура в стиле Apple tvOS с русской и английской раскладкой. Выберите её в системном списке клавиатур или пользуйтесь LeanKey."
+            !isVidda && s == SetupStep.VOICE ->
+                "Выдайте доступ к микрофону и при желании скачайте офлайн-модель Vosk (~46 МБ) для распознавания речи без Google-сервисов. Приоритет для «Рутуб» автоматически отдан Futuba."
+            else -> s.description
         }
 
         Box(
@@ -227,13 +269,13 @@ fun SetupWizardOverlay(
                                 fontWeight = FontWeight.Bold,
                             )
                             Text(
-                                text = "Шаг ${stepIndex + 1} из ${SetupStep.entries.size} · Живая проверка состояния проектора",
+                                text = "Шаг ${stepIndex + 1} из ${visibleSteps.size} · ${platform.displayName}",
                                 color = TvOsColors.TextSecondary,
                                 fontSize = 12.5.sp,
                             )
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            SetupStep.entries.forEachIndexed { i, _ ->
+                            visibleSteps.forEachIndexed { i, _ ->
                                 Box(
                                     modifier = Modifier
                                         .height(6.dp)
@@ -265,7 +307,7 @@ fun SetupWizardOverlay(
                                 .fillMaxHeight(),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            SetupStep.entries.forEachIndexed { idx, s ->
+                            visibleSteps.forEachIndexed { idx, s ->
                                 val done = isStepDone(s)
                                 val current = idx == stepIndex
                                 Row(
@@ -309,7 +351,7 @@ fun SetupWizardOverlay(
                                     }
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = s.title,
+                                            text = stepTitle(s),
                                             color = if (current) Color.White else Color.White.copy(alpha = 0.86f),
                                             fontSize = 13.sp,
                                             fontWeight = if (current) FontWeight.Bold else FontWeight.Medium,
@@ -367,7 +409,7 @@ fun SetupWizardOverlay(
                                         )
                                     }
                                     Text(
-                                        text = step.headline,
+                                        text = stepHeadline(step),
                                         color = Color.White,
                                         fontSize = 20.sp,
                                         fontWeight = FontWeight.Bold,
@@ -375,7 +417,7 @@ fun SetupWizardOverlay(
                                 }
 
                                 Text(
-                                    text = step.description,
+                                    text = stepDescription(step),
                                     color = Color.White.copy(alpha = 0.82f),
                                     fontSize = 13.5.sp,
                                     lineHeight = 19.sp,
@@ -390,7 +432,13 @@ fun SetupWizardOverlay(
                                         AdbStatus.NEEDS_AUTH -> "Подтвердите запрос «Разрешить отладку по USB» на экране" to false
                                         else -> "Включите «Отладку по USB / Сети» в Настройках проектора" to false
                                     }
-                                    SetupStep.REMOTE -> if (accessibilityActive) {
+                                    SetupStep.REMOTE -> if (isJmgo) {
+                                        if (accessibilityActive) {
+                                            "Aether TV назначен основным лаунчером JMGO ✓" to true
+                                        } else {
+                                            "Сейчас используется штатный лаунчер JMGO — можно переключить в 1 клик" to false
+                                        }
+                                    } else if (accessibilityActive) {
                                         "Сервис пульта Vidda активен и защищён автолечением ✓" to true
                                     } else {
                                         "Сервис пульта пока выключен — нажмите кнопку ниже" to false
@@ -401,23 +449,28 @@ fun SetupWizardOverlay(
                                         "Сейчас активна другая клавиатура — можно переключить в 1 клик" to false
                                     }
                                     SetupStep.VOICE -> {
-                                        val gvs = when (voiceApkInstallState) {
-                                            is VoiceApkInstallState.Downloading -> "APK ${voiceApkInstallState.percent}%"
-                                            VoiceApkInstallState.Verifying -> "Проверка SHA-256…"
-                                            VoiceApkInstallState.Installing -> "Установка APK…"
-                                            else -> if (voiceServiceStatus.installed && voiceServiceStatus.hasRecordAudio) {
-                                                "Google Voice ✓"
-                                            } else {
-                                                "Google Voice нет"
-                                            }
-                                        }
                                         val vosk = when (voskModelState) {
                                             is VoskModelState.Ready -> "Vosk Офлайн ✓"
                                             is VoskModelState.Downloading -> "Vosk ${voskModelState.percent}%"
                                             VoskModelState.Extracting -> "Распаковка Vosk…"
                                             else -> "Vosk не скачан"
                                         }
-                                        "$gvs  ·  $vosk  ·  $detectedClientsSummary" to isStepDone(SetupStep.VOICE)
+                                        if (supportsGoogleVoice) {
+                                            val gvs = when (voiceApkInstallState) {
+                                                is VoiceApkInstallState.Downloading -> "APK ${voiceApkInstallState.percent}%"
+                                                VoiceApkInstallState.Verifying -> "Проверка SHA-256…"
+                                                VoiceApkInstallState.Installing -> "Установка APK…"
+                                                else -> if (voiceServiceStatus.installed && voiceServiceStatus.hasRecordAudio) {
+                                                    "Google Voice ✓"
+                                                } else {
+                                                    "Google Voice нет"
+                                                }
+                                            }
+                                            "$gvs  ·  $vosk  ·  $detectedClientsSummary" to isStepDone(SetupStep.VOICE)
+                                        } else {
+                                            val mic = if (hasAppMicPerm) "Микрофон ✓" else "Нет доступа к микрофону"
+                                            "$mic  ·  $vosk  ·  $detectedClientsSummary" to isStepDone(SetupStep.VOICE)
+                                        }
                                     }
                                 }
 
@@ -475,10 +528,11 @@ fun SetupWizardOverlay(
                                     }
                                     SetupStep.REMOTE -> {
                                         WizardButton(
-                                            label = if (accessibilityActive) {
-                                                "Пульт Vidda уже активен ✓"
-                                            } else {
-                                                "Включить пульт Vidda и CEC OSD"
+                                            label = when {
+                                                isJmgo && accessibilityActive -> "Aether TV уже основной лаунчер ✓"
+                                                isJmgo -> "Сделать Aether TV основным лаунчером"
+                                                accessibilityActive -> "Пульт Vidda уже активен ✓"
+                                                else -> "Включить пульт Vidda и CEC OSD"
                                             },
                                             accent = !accessibilityActive,
                                             modifier = Modifier
@@ -490,10 +544,10 @@ fun SetupWizardOverlay(
                                     }
                                     SetupStep.KEYBOARD -> {
                                         WizardButton(
-                                            label = if (isAetherSystemImeActive) {
-                                                "Aether Keyboard уже активна ✓"
-                                            } else {
-                                                "Включить клавиатуру Aether Keyboard"
+                                            label = when {
+                                                isAetherSystemImeActive -> "Aether Keyboard уже активна ✓"
+                                                isVidda -> "Включить клавиатуру Aether Keyboard"
+                                                else -> "Выбрать системную клавиатуру…"
                                             },
                                             accent = !isAetherSystemImeActive,
                                             modifier = Modifier
@@ -511,7 +565,7 @@ fun SetupWizardOverlay(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .focusRequester(primaryBtnFocus)
-                                                    .focusProperties { down = voiceApkBtnFocus },
+                                                    .focusProperties { down = if (supportsGoogleVoice) voiceApkBtnFocus else secondaryBtnFocus },
                                                 onClick = onRequestMicPermission,
                                             )
                                         }
@@ -519,29 +573,32 @@ fun SetupWizardOverlay(
                                             modifier = Modifier.fillMaxWidth(),
                                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                                         ) {
-                                            val gvsReady = voiceServiceStatus.installed && voiceServiceStatus.hasRecordAudio
-                                            WizardButton(
-                                                label = if (gvsReady) "Google Voice ✓" else "Установить Vidda Voice APK",
-                                                accent = hasAppMicPerm && !gvsReady,
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .focusRequester(voiceApkBtnFocus)
-                                                    .then(if (hasAppMicPerm) Modifier.focusRequester(primaryBtnFocus) else Modifier)
-                                                    .focusProperties {
-                                                        right = secondaryBtnFocus
-                                                        down = nextBtnFocus
-                                                    },
-                                                onClick = onInstallVoiceServiceApk,
-                                            )
+                                            if (supportsGoogleVoice) {
+                                                val gvsReady = voiceServiceStatus.installed && voiceServiceStatus.hasRecordAudio
+                                                WizardButton(
+                                                    label = if (gvsReady) "Google Voice ✓" else "Установить Google Voice APK",
+                                                    accent = hasAppMicPerm && !gvsReady,
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .focusRequester(voiceApkBtnFocus)
+                                                        .then(if (hasAppMicPerm) Modifier.focusRequester(primaryBtnFocus) else Modifier)
+                                                        .focusProperties {
+                                                            right = secondaryBtnFocus
+                                                            down = nextBtnFocus
+                                                        },
+                                                    onClick = onInstallVoiceServiceApk,
+                                                )
+                                            }
                                             val voskReady = voskModelState is VoskModelState.Ready
                                             WizardButton(
                                                 label = if (voskReady) "Vosk Офлайн ✓" else "Скачать Vosk (46 МБ)",
-                                                accent = false,
+                                                accent = !supportsGoogleVoice && hasAppMicPerm && !voskReady,
                                                 modifier = Modifier
                                                     .weight(1f)
                                                     .focusRequester(secondaryBtnFocus)
+                                                    .then(if (!supportsGoogleVoice && hasAppMicPerm) Modifier.focusRequester(primaryBtnFocus) else Modifier)
                                                     .focusProperties {
-                                                        left = voiceApkBtnFocus
+                                                        if (supportsGoogleVoice) left = voiceApkBtnFocus
                                                         down = nextBtnFocus
                                                     },
                                                 onClick = onDownloadVoskModel,
@@ -563,7 +620,7 @@ fun SetupWizardOverlay(
                                             if (stepIndex == 0) onFinishWizard() else stepIndex--
                                         },
                                     )
-                                    val isLast = stepIndex == SetupStep.entries.lastIndex
+                                    val isLast = stepIndex == visibleSteps.lastIndex
                                     WizardButton(
                                         label = if (isLast) "Готово — открыть Aether TV ✓" else "Далее →",
                                         accent = isLast || isStepDone(step),

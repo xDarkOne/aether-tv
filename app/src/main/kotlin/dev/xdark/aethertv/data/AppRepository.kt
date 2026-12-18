@@ -140,6 +140,10 @@ class AppRepository(private val context: Context) {
         "ru.rutube.app.tv" -> "RUTUBE"
         "com.vk.tv" -> "VK Видео"
         "com.fengmisettings" -> "Настройки"
+        "com.jmgo.setting.clone" -> "Настройки JMGO"
+        "com.jmgo.jmgotemp" -> "JMGO Temp"
+        "com.jmgo.lensshift" -> "Сдвиг объектива"
+        "com.jmgo.os.palette.ru" -> "JMGO Profiles"
         else -> raw
     }
 
@@ -253,6 +257,23 @@ class AppRepository(private val context: Context) {
             "dev.vidda.cecfix",
             "com.cybercat.acbridge",
             "com.fengmisettings",
+            // JMGO Bonfire OS Chinese stock bloat (keep setting.clone, jmgotemp, lensshift, os.palette.ru visible)
+            "com.jmgo.launcher",
+            "com.jmgo.mtc",
+            "com.jmgo.hippo",
+            "com.jmgo.ptz",
+            "com.jmgo.os.dream",
+            "com.jmgo.appstore",
+            "com.jmgo.update",
+            "com.jmgo.remotecontrolota",
+            "com.jmgo.inputmethod.pinyin",
+            "com.jmgo.setting.x",
+            "com.jmgo.ai",
+            "com.jmgo.arwen",
+            "com.jmgo.filemanager",
+            "com.jmgo.media",
+            "com.jmgo.help",
+            "com.softwinner.tvremoteserver",
         )
     }
 }

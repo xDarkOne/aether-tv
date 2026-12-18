@@ -17,6 +17,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -31,6 +32,7 @@ import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import androidx.core.content.ContextCompat
 import dev.xdark.aethertv.model.VoiceEngineMode
+import dev.xdark.aethertv.platform.DevicePlatform
 import dev.xdark.aethertv.vidda.RemoteBridge
 
 /**
@@ -53,6 +55,7 @@ class VoiceOverlayActivity : Activity(), RecognitionListener {
     private var awaitingPermission = false
     private var finished = false
     private var lastPartial = ""
+    private var startedAtMs = 0L
     private var backInvokedCallback: OnBackInvokedCallback? = null
 
     private lateinit var siriOrb: SiriOrbView
@@ -106,6 +109,7 @@ class VoiceOverlayActivity : Activity(), RecognitionListener {
         mode = inIntent.getStringExtra(EXTRA_MODE) ?: MODE_COMMAND
         foregroundPkg = inIntent.getStringExtra(EXTRA_FOREGROUND_PKG)
         hasFocusedEditable = inIntent.getBooleanExtra(EXTRA_HAS_EDITABLE, false)
+        startedAtMs = SystemClock.elapsedRealtime()
         headerTitleText.text = headerForMode()
         subtitleText.text = hintForMode()
 
@@ -144,8 +148,20 @@ class VoiceOverlayActivity : Activity(), RecognitionListener {
                 stopEarly()
                 true
             }
+            KEYCODE_JMGO_VOICE -> true
             else -> super.onKeyDown(keyCode, event)
         }
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        if (DevicePlatform.isJmgo(this) && keyCode == KEYCODE_JMGO_VOICE) {
+            val elapsed = SystemClock.elapsedRealtime() - startedAtMs
+            if (elapsed >= 650L) {
+                handler.postDelayed({ stopEarly() }, 250L)
+            }
+            return true
+        }
+        return super.onKeyUp(keyCode, event)
     }
 
     override fun onRequestPermissionsResult(
@@ -227,10 +243,10 @@ class VoiceOverlayActivity : Activity(), RecognitionListener {
         siriOrb.setState(SiriOrbView.OrbState.CONNECTING)
         engineBadge.text = "☁ Google Онлайн"
         subtitleText.text = hintForMode()
-        titleText.text = "Слушаю…"
+        titleText.text = if (DevicePlatform.isJmgo(this)) "Удерживайте микрофон и говорите…" else "Слушаю…"
 
         try {
-            val sr = SpeechRecognizer.createSpeechRecognizer(this, VoiceServiceInstaller.recognitionComponent())
+            val sr = SpeechRecognizer.createSpeechRecognizer(this, VoiceServiceInstaller.recognitionComponent(this))
             sr.setRecognitionListener(this)
             onlineRecognizer = sr
 
@@ -295,7 +311,7 @@ class VoiceOverlayActivity : Activity(), RecognitionListener {
 
     override fun onReadyForSpeech(params: Bundle?) {
         if (finished) return
-        titleText.text = "Говорите…"
+        titleText.text = if (DevicePlatform.isJmgo(this)) "Удерживайте микрофон и говорите…" else "Говорите…"
         siriOrb.setState(SiriOrbView.OrbState.LISTENING)
     }
 
@@ -364,6 +380,7 @@ class VoiceOverlayActivity : Activity(), RecognitionListener {
             error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT ||
             error == SpeechRecognizer.ERROR_SERVER ||
             error == SpeechRecognizer.ERROR_CLIENT ||
+            error == SpeechRecognizer.ERROR_AUDIO ||
             error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ||
             error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY
 
@@ -505,7 +522,11 @@ class VoiceOverlayActivity : Activity(), RecognitionListener {
     private fun showUnavailableError() {
         val status = VoiceServiceInstaller.checkStatus(this)
         val msg = when {
-            !status.installed -> "Установите Vidda Voice Service или Vosk в Настройки → Голосовой поиск"
+            !status.installed -> if (DevicePlatform.isVidda(this)) {
+                "Установите Vidda Voice Service или Vosk в Настройки → Голосовой поиск"
+            } else {
+                "Установите Google Voice (Katniss) или Vosk в Настройки → Голосовой поиск"
+            }
             !status.hasRecordAudio -> "Выдайте разрешение микрофона в Настройки → Голосовой поиск"
             else -> "Нет сети. Скачайте офлайн-модель Vosk в Настройки → Голосовой поиск"
         }
@@ -661,6 +682,7 @@ class VoiceOverlayActivity : Activity(), RecognitionListener {
 
     companion object {
         private const val REQ_RECORD_AUDIO = 4109
+        private const val KEYCODE_JMGO_VOICE = 609
         const val MODE_COMMAND = "command"
         const val MODE_IN_APP = "in_app"
         const val MODE_DICTATE = "dictate"

@@ -300,6 +300,7 @@ data class LauncherPrefs(
     val voiceDefaultsMigrated: Boolean = false,
     val onboardingCompleted: Boolean = false,
     val remoteServiceDisabledByUser: Boolean = false,
+    val jmgoOverrideLauncher: Boolean = false,
     val showSystemNoise: Boolean = false,
 ) {
     fun effectiveCustomButtons(): List<CustomButtonBinding> =

@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -12,6 +13,8 @@ import androidx.activity.viewModels
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import dev.xdark.aethertv.platform.DevicePlatform
+import dev.xdark.aethertv.platform.JmgoAccessibilityController
 import dev.xdark.aethertv.ui.home.HomeScreen
 import dev.xdark.aethertv.ui.home.LauncherViewModel
 import dev.xdark.aethertv.ui.theme.TvOsTheme
@@ -46,9 +49,22 @@ class MainActivity : ComponentActivity() {
         }
         // Eliminate redundant 1080p window background overdraw on TV GPU
         window.setBackgroundDrawable(null)
-        if (!AccessibilityHealer.isDisabledByUser(this)) {
-            AetherHealJob.schedulePeriodic(this)
-            AccessibilityHealer.bootstrapPermissionsViaAdbAsync(this)
+        if (DevicePlatform.isVidda(this)) {
+            if (!AccessibilityHealer.isDisabledByUser(this)) {
+                AetherHealJob.schedulePeriodic(this)
+                AccessibilityHealer.bootstrapPermissionsViaAdbAsync(this)
+            }
+        } else {
+            AetherHealJob.cancelAll(this)
+            if (DevicePlatform.isJmgo(this)) {
+                val wantOverride = runCatching {
+                    val f = java.io.File(filesDir, "aether_prefs.json")
+                    if (f.isFile) org.json.JSONObject(f.readText()).optBoolean("jmgoOverrideLauncher", false) else false
+                }.getOrDefault(false)
+                if (wantOverride) {
+                    JmgoAccessibilityController.syncState(this, wantEnabled = true)
+                }
+            }
         }
         handleIncomingIntent(intent)
     }
@@ -68,7 +84,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         hideSystemBars()
-        if (!AccessibilityHealer.isDisabledByUser(this)) {
+        if (DevicePlatform.isVidda(this) && !AccessibilityHealer.isDisabledByUser(this)) {
             AccessibilityHealer.ensureRunningAsync(this, delayMs = 1_500L)
         }
         viewModel.onHomeResumed()
@@ -114,11 +130,25 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (DevicePlatform.isJmgo(this) && event.keyCode == KEYCODE_JMGO_VOICE) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                viewModel.testVoiceSearch()
+            }
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
     private fun hideSystemBars() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
         val controller = WindowInsetsControllerCompat(window, window.decorView)
         controller.hide(WindowInsetsCompat.Type.systemBars())
         controller.systemBarsBehavior =
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+    }
+
+    companion object {
+        private const val KEYCODE_JMGO_VOICE = 609
     }
 }

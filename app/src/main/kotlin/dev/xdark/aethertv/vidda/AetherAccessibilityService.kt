@@ -16,6 +16,7 @@ import dev.xdark.aethertv.MainActivity
 import dev.xdark.aethertv.model.CustomButtonBinding
 import dev.xdark.aethertv.model.RemoteAction
 import dev.xdark.aethertv.model.ThermalHudPosition
+import dev.xdark.aethertv.platform.DevicePlatform
 import dev.xdark.aethertv.voice.AppSearchTypers
 import dev.xdark.aethertv.voice.VoiceOverlayActivity
 import java.io.File
@@ -65,6 +66,10 @@ class AetherAccessibilityService : AccessibilityService() {
     @Volatile
     private var remoteServiceDisabledByUser = false
     @Volatile
+    private var jmgoOverrideLauncher = false
+    @Volatile
+    private var jmgoLastRedirectAtMs = 0L
+    @Volatile
     private var excludedKeyPackages: Set<String> = emptySet()
     @Volatile
     private var cecVolumeOsdEnabled = true
@@ -104,6 +109,7 @@ class AetherAccessibilityService : AccessibilityService() {
     // Mic & Menu long-press state machines
     private var micDown = false
     private var micLongFired = false
+    private var jmgoMicDownAtMs = 0L
     private var menuDown = false
     private var menuLongFired = false
     private var swallowedUntilUpKeyCode: Int? = null
@@ -131,6 +137,7 @@ class AetherAccessibilityService : AccessibilityService() {
     private fun resetKeyGestureState() {
         handler.removeCallbacks(homeLongRunnable)
         handler.removeCallbacks(micLongRunnable)
+        handler.removeCallbacks(jmgoMicStopRunnable)
         handler.removeCallbacks(menuLongRunnable)
         pendingSingleHome?.let { handler.removeCallbacks(it) }
         pendingSingleHome = null
@@ -140,6 +147,7 @@ class AetherAccessibilityService : AccessibilityService() {
         overlaySawHomeDown = false
         micDown = false
         micLongFired = false
+        jmgoMicDownAtMs = 0L
         menuDown = false
         menuLongFired = false
         swallowedUntilUpKeyCode = null
@@ -160,6 +168,14 @@ class AetherAccessibilityService : AccessibilityService() {
         if (micDown) {
             micLongFired = true
             executeRemoteAction(micLongAction)
+        }
+    }
+
+    private val jmgoMicStopRunnable = Runnable {
+        val stillListening = voiceListeningActive &&
+            (SystemClock.elapsedRealtime() - voiceListeningUpdatedAt) < 20_000L
+        if (stillListening) {
+            RemoteBridge.sendVoiceStopListening(this)
         }
     }
 
@@ -192,10 +208,17 @@ class AetherAccessibilityService : AccessibilityService() {
                         systemOsdOverlay.updateThermalHud(thermalHudEnabled, ViddaTelemetryHub.state.value, thermalHudPositionId)
                     }
                     if (wasOff) {
-                        if (!remoteServiceDisabledByUser && openOnPowerOn) {
+                        val shouldOpenHome = if (DevicePlatform.isJmgo(this@AetherAccessibilityService)) {
+                            jmgoOverrideLauncher && openOnPowerOn
+                        } else {
+                            !remoteServiceDisabledByUser && openOnPowerOn
+                        }
+                        if (shouldOpenHome) {
                             suppressStockUntil = SystemClock.elapsedRealtime() + 10_000L
                             openAetherHome(openSearch = false)
-                            scheduleStrVideoRelease()
+                            if (DevicePlatform.isVidda(this@AetherAccessibilityService)) {
+                                scheduleStrVideoRelease()
+                            }
                         }
                     }
                     scheduleDuplicateBindingGuard()
@@ -257,7 +280,9 @@ class AetherAccessibilityService : AccessibilityService() {
             onSwitchTo = { pkg -> launchPackage(pkg) },
             onCloseApp = { pkg ->
                 recentTracker.forget(pkg)
-                scope.launch { localAdb.forceStopPackage(pkg) }
+                if (DevicePlatform.isVidda(this)) {
+                    scope.launch { localAdb.forceStopPackage(pkg) }
+                }
             },
             onOpenHome = { openAetherHome(openSearch = false) },
         )
@@ -270,7 +295,11 @@ class AetherAccessibilityService : AccessibilityService() {
             onVolumeDelta = { delta -> volumeController.stepVolume(delta) },
             onToggleMute = { volumeController.toggleMute() },
             onOpenProjectorSettings = { ViddaShortcuts.openProjectorSettings(this) },
-            onSleepProjector = { scope.launch { localAdb.sleepProjector() } },
+            onSleepProjector = {
+                if (DevicePlatform.isVidda(this)) {
+                    scope.launch { localAdb.sleepProjector() }
+                }
+            },
         )
 
         systemOsdOverlay = ViddaSystemOsdOverlay(this)
@@ -281,7 +310,11 @@ class AetherAccessibilityService : AccessibilityService() {
             context = this,
             scope = scope,
             onStateChanged = { pushRemoteStateToUi() },
-            onTriggerSleep = { scope.launch { localAdb.sleepProjector() } },
+            onTriggerSleep = {
+                if (DevicePlatform.isVidda(this)) {
+                    scope.launch { localAdb.sleepProjector() }
+                }
+            },
         )
 
         cecThermalMonitor = ViddaCecThermalMonitor(
@@ -308,22 +341,30 @@ class AetherAccessibilityService : AccessibilityService() {
         )
 
         reloadAllPreferences()
+        if (DevicePlatform.isJmgo(this) && !jmgoOverrideLauncher) {
+            return
+        }
         if (remoteServiceDisabledByUser) {
             return
         }
 
-        telemetryCollectJob?.cancel()
-        telemetryCollectJob = scope.launch {
-            ViddaTelemetryHub.state.collect { telemetry ->
-                if (!screenWentOff && !inSystemSensitiveUi && !remoteServiceDisabledByUser) {
-                    systemOsdOverlay.updateThermalHud(thermalHudEnabled, telemetry, thermalHudPositionId)
+        val isVidda = DevicePlatform.isVidda(this)
+        if (isVidda) {
+            telemetryCollectJob?.cancel()
+            telemetryCollectJob = scope.launch {
+                ViddaTelemetryHub.state.collect { telemetry ->
+                    if (!screenWentOff && !inSystemSensitiveUi && !remoteServiceDisabledByUser) {
+                        systemOsdOverlay.updateThermalHud(thermalHudEnabled, telemetry, thermalHudPositionId)
+                    }
+                    pushRemoteStateToUi()
                 }
-                pushRemoteStateToUi()
             }
-        }
 
-        AetherHealJob.schedulePeriodic(this)
-        scheduleDuplicateBindingGuard()
+            AetherHealJob.schedulePeriodic(this)
+            scheduleDuplicateBindingGuard()
+        } else {
+            AetherHealJob.cancelAll(this)
+        }
 
         if (!receiversRegistered) {
             val screenFilter = IntentFilter().apply {
@@ -389,7 +430,7 @@ class AetherAccessibilityService : AccessibilityService() {
                     if (!activePkg.isNullOrBlank() && !isSystemSensitivePackage(activePkg)) {
                         inSystemSensitiveUi = false
                         setKeyFilterEnabled(true)
-                        if (!screenWentOff && ::systemOsdOverlay.isInitialized) {
+                        if (!screenWentOff && DevicePlatform.isVidda(this) && ::systemOsdOverlay.isInitialized) {
                             systemOsdOverlay.updateThermalHud(thermalHudEnabled, ViddaTelemetryHub.state.value, thermalHudPositionId)
                         }
                     }
@@ -430,15 +471,26 @@ class AetherAccessibilityService : AccessibilityService() {
                 if (::switcherOverlay.isInitialized) switcherOverlay.hide()
                 if (::controlCenterOverlay.isInitialized) controlCenterOverlay.hide()
                 if (::systemOsdOverlay.isInitialized) systemOsdOverlay.hideAll()
-            } else if (!screenWentOff && ::systemOsdOverlay.isInitialized) {
+            } else if (!screenWentOff && DevicePlatform.isVidda(this) && ::systemOsdOverlay.isInitialized) {
                 systemOsdOverlay.updateThermalHud(thermalHudEnabled, ViddaTelemetryHub.state.value, thermalHudPositionId)
             }
         }
         setKeyFilterEnabled(!sensitive)
 
-        // Cover sneaky VIDAA stock launcher popups right after power-on (ONLY when auto-start is enabled)
-        if (openOnPowerOn && SystemClock.elapsedRealtime() < suppressStockUntil && isStockViddaLauncher(pkg, cls)) {
+        // Cover sneaky VIDAA stock launcher popups right after power-on (ONLY when auto-start is enabled on Vidda)
+        if (DevicePlatform.isVidda(this) && openOnPowerOn && SystemClock.elapsedRealtime() < suppressStockUntil && isStockViddaLauncher(pkg, cls)) {
             openAetherHome(openSearch = false)
+        }
+
+        // JMGO Bonfire OS default launcher override: redirect stock HomeActivity -> Aether TV (250ms debounce)
+        if (DevicePlatform.isJmgo(this) && jmgoOverrideLauncher &&
+            pkg == "com.jmgo.launcher" && cls == "com.jmgo.os.home.HomeActivity"
+        ) {
+            val now = SystemClock.elapsedRealtime()
+            if (now - jmgoLastRedirectAtMs > 250L) {
+                jmgoLastRedirectAtMs = now
+                openAetherHome(openSearch = false)
+            }
         }
     }
 
@@ -596,16 +648,27 @@ class AetherAccessibilityService : AccessibilityService() {
             return false
         }
 
-        // 3. Hisense Vidda Home button (scan 102 / KEYCODE_F12)
-        if (isHomeKey(event)) {
-            handleHomeKey(event)
-            return true
-        }
+        // 3. Home button interception (Vidda: scan 102/F12; JMGO: KEYCODE_HOME when override enabled)
+        if (DevicePlatform.isVidda(this)) {
+            if (isHomeKey(event)) {
+                handleHomeKey(event)
+                return true
+            }
 
-        // 4. Hisense Vidda Mic button (scan 166 / vendor keycode 4381) -> configurable short & long actions
-        if (isMicKey(event)) {
-            handleMicKey(event)
-            return true
+            // 4. Hisense Vidda Mic button (scan 166 / vendor keycode 4381) -> configurable short & long actions
+            if (isMicKey(event)) {
+                handleMicKey(event)
+                return true
+            }
+        } else if (DevicePlatform.isJmgo(this) && jmgoOverrideLauncher) {
+            if (event.keyCode == KeyEvent.KEYCODE_HOME) {
+                handleHomeKey(event)
+                return true
+            }
+            if (isMicKey(event)) {
+                handleJmgoMicKey(event)
+                return true
+            }
         }
 
         // 5. Menu button long-press (optional launcher-only scope)
@@ -633,7 +696,7 @@ class AetherAccessibilityService : AccessibilityService() {
         // 7. Passive Volume OSD trigger (NEVER consumes key):
         //    When HDMI ARC is active, hsTVsetArcVolumeControl (result=: 0) is the SINGLE source of truth
         //    for +/-1 volume steps so we NEVER double-step (+2)! Only handle internal speakers or Mute here.
-        if (cecVolumeOsdEnabled && event.action == KeyEvent.ACTION_DOWN && ::systemOsdOverlay.isInitialized) {
+        if (DevicePlatform.isVidda(this) && cecVolumeOsdEnabled && event.action == KeyEvent.ACTION_DOWN && ::systemOsdOverlay.isInitialized) {
             val arcActive = ::cecThermalMonitor.isInitialized && cecThermalMonitor.isArcActive
             when (event.keyCode) {
                 KeyEvent.KEYCODE_VOLUME_UP -> if (!arcActive) systemOsdOverlay.onRemoteVolumeKey(+1, false)
@@ -712,6 +775,42 @@ class AetherAccessibilityService : AccessibilityService() {
                     } else if (micShortAction != RemoteAction.NONE) {
                         executeRemoteAction(micShortAction)
                     }
+                }
+            }
+        }
+    }
+
+    /**
+     * JMGO N5S Bluetooth remote uses hardware Push-To-Talk (PTT): the remote mic only streams PCM
+     * while key 609 is physically held down. Start recognition immediately on ACTION_DOWN so the
+     * first syllable isn't lost, and finalize shortly after ACTION_UP once held >= 650 ms.
+     */
+    private fun handleJmgoMicKey(event: KeyEvent) {
+        when (event.action) {
+            KeyEvent.ACTION_DOWN -> {
+                if (event.repeatCount == 0) {
+                    handler.removeCallbacks(jmgoMicStopRunnable)
+                    jmgoMicDownAtMs = SystemClock.elapsedRealtime()
+                    val stillListening = voiceListeningActive &&
+                        (SystemClock.elapsedRealtime() - voiceListeningUpdatedAt) < 20_000L
+                    if (!stillListening) {
+                        val action = if (micShortAction != RemoteAction.NONE) micShortAction else micLongAction
+                        if (action != RemoteAction.NONE) {
+                            executeRemoteAction(action)
+                        }
+                    }
+                }
+            }
+            KeyEvent.ACTION_UP -> {
+                val heldMs = if (jmgoMicDownAtMs > 0L) {
+                    SystemClock.elapsedRealtime() - jmgoMicDownAtMs
+                } else {
+                    0L
+                }
+                jmgoMicDownAtMs = 0L
+                if (heldMs >= JMGO_PTT_MIN_HOLD_MS) {
+                    handler.removeCallbacks(jmgoMicStopRunnable)
+                    handler.postDelayed(jmgoMicStopRunnable, JMGO_PTT_TAIL_MS)
                 }
             }
         }
@@ -817,15 +916,18 @@ class AetherAccessibilityService : AccessibilityService() {
                 openAetherHome(openSearch = false, startScreensaver = true)
             }
             RemoteAction.SLEEP_PROJECTOR -> {
-                scope.launch { localAdb.sleepProjector() }
+                if (DevicePlatform.isVidda(this)) {
+                    scope.launch { localAdb.sleepProjector() }
+                }
             }
             RemoteAction.CLOSE_ALL_APPS -> {
                 val recents = recentTracker.list()
+                val isVidda = DevicePlatform.isVidda(this)
                 scope.launch {
                     recents.forEach { pkg ->
                         if (pkg != packageName) {
                             recentTracker.forget(pkg)
-                            localAdb.forceStopPackage(pkg)
+                            if (isVidda) localAdb.forceStopPackage(pkg)
                         }
                     }
                 }
@@ -837,7 +939,7 @@ class AetherAccessibilityService : AccessibilityService() {
                 volumeController.toggleMute()
             }
             RemoteAction.STOCK_LAUNCHER -> {
-                launchPackage("com.jamdeo.tv.vod")
+                launchPackage(if (DevicePlatform.isJmgo(this)) "com.jmgo.launcher" else "com.jamdeo.tv.vod")
             }
         }
     }
@@ -848,7 +950,7 @@ class AetherAccessibilityService : AccessibilityService() {
             "control_center" -> openGlobalControlCenter()
             "app_switcher" -> openAppSwitcher()
             "screensaver" -> openAetherHome(openSearch = false, startScreensaver = true)
-            "sleep_projector" -> scope.launch { localAdb.sleepProjector() }
+            "sleep_projector" -> if (DevicePlatform.isVidda(this)) scope.launch { localAdb.sleepProjector() }
             "mute" -> {
                 volumeController.toggleMute()
             }
@@ -945,10 +1047,18 @@ class AetherAccessibilityService : AccessibilityService() {
     }
 
     private fun isHomeKey(event: KeyEvent): Boolean =
-        event.scanCode == SCAN_HOME || event.keyCode == KeyEvent.KEYCODE_F12
+        if (DevicePlatform.isJmgo(this)) {
+            event.keyCode == KeyEvent.KEYCODE_HOME
+        } else {
+            event.scanCode == SCAN_HOME || event.keyCode == KeyEvent.KEYCODE_F12
+        }
 
     private fun isMicKey(event: KeyEvent): Boolean =
-        event.scanCode == SCAN_MIC || event.keyCode == KEYCODE_HISENSE_VOICE
+        if (DevicePlatform.isJmgo(this)) {
+            event.keyCode == KEYCODE_JMGO_VOICE
+        } else {
+            event.scanCode == SCAN_MIC || event.keyCode == KEYCODE_HISENSE_VOICE
+        }
 
     private fun isStockViddaLauncher(pkg: String, cls: String): Boolean = when (pkg) {
         "com.jamdeo.tv.vod", "com.oversea.aslauncher" -> true
@@ -966,6 +1076,7 @@ class AetherAccessibilityService : AccessibilityService() {
         val json = readPrefsJson()
         openOnPowerOn = json?.optBoolean("openOnPowerOn", true) ?: true
         remoteServiceDisabledByUser = json?.optBoolean("remoteServiceDisabledByUser", false) ?: false
+        jmgoOverrideLauncher = json?.optBoolean("jmgoOverrideLauncher", false) ?: false
         excludedKeyPackages = buildSet {
             val arr = json?.optJSONArray("excludedKeyPackages")
             if (arr != null) {
@@ -976,7 +1087,13 @@ class AetherAccessibilityService : AccessibilityService() {
             }
         }
 
-        if (remoteServiceDisabledByUser) {
+        val disabledForPlatform = if (DevicePlatform.isJmgo(this)) {
+            !jmgoOverrideLauncher
+        } else {
+            remoteServiceDisabledByUser
+        }
+
+        if (disabledForPlatform) {
             resetKeyGestureState()
             controlCenterJob?.cancel()
             voiceLaunchJob?.cancel()
@@ -1044,13 +1161,21 @@ class AetherAccessibilityService : AccessibilityService() {
         customBindings = parsedCustomList
 
         if (::cecThermalMonitor.isInitialized) {
-            cecThermalMonitor.configure(cecVolumeOsdEnabled, thermalHudEnabled)
+            if (DevicePlatform.isVidda(this)) {
+                cecThermalMonitor.configure(cecVolumeOsdEnabled, thermalHudEnabled)
+            } else {
+                cecThermalMonitor.configure(false, false)
+            }
         }
         if (::sleepWatcher.isInitialized) {
-            sleepWatcher.configureAutoSleep(autoSleepMin)
+            sleepWatcher.configureAutoSleep(if (DevicePlatform.isVidda(this)) autoSleepMin else 0)
         }
         if (::systemOsdOverlay.isInitialized) {
-            systemOsdOverlay.updateThermalHud(thermalHudEnabled, ViddaTelemetryHub.state.value, thermalHudPositionId)
+            if (DevicePlatform.isVidda(this)) {
+                systemOsdOverlay.updateThermalHud(thermalHudEnabled, ViddaTelemetryHub.state.value, thermalHudPositionId)
+            } else {
+                systemOsdOverlay.hideAll()
+            }
         }
         pushRemoteStateToUi()
     }
@@ -1068,6 +1193,7 @@ class AetherAccessibilityService : AccessibilityService() {
      * Process.killProcess() which itself puts the service into `Crashed services`.
      */
     private fun scheduleDuplicateBindingGuard(delaysMs: LongArray = longArrayOf(4_000L, 12_000L)) {
+        if (!DevicePlatform.isVidda(this)) return
         duplicateGuardJob?.cancel()
         duplicateGuardJob = scope.launch {
             var elapsed = 0L
@@ -1132,8 +1258,11 @@ class AetherAccessibilityService : AccessibilityService() {
         private const val SCAN_HOME = 102
         private const val SCAN_MIC = 166
         private const val KEYCODE_HISENSE_VOICE = 4381
+        private const val KEYCODE_JMGO_VOICE = 609
         private const val DOUBLE_PRESS_MS = 320L
         private const val LONG_PRESS_MS = 480L
+        private const val JMGO_PTT_MIN_HOLD_MS = 650L
+        private const val JMGO_PTT_TAIL_MS = 250L
 
         @Volatile
         var isRunning: Boolean = false

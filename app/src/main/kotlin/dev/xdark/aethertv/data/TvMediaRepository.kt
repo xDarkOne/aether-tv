@@ -7,6 +7,7 @@ import dev.xdark.aethertv.model.AdbStatus
 import dev.xdark.aethertv.model.MediaCard
 import dev.xdark.aethertv.model.MediaChannelRow
 import dev.xdark.aethertv.model.TvMediaSnapshot
+import dev.xdark.aethertv.platform.DevicePlatform
 import dev.xdark.aethertv.vidda.AdbShellResult
 import dev.xdark.aethertv.vidda.LocalAdbClient
 import dev.xdark.aethertv.vidda.TvProviderShell
@@ -43,6 +44,17 @@ class TvMediaRepository(
         appLabels: Map<String, String>,
         offerAuthPrompt: Boolean = false,
     ): TvMediaLoadResult = withContext(Dispatchers.IO) {
+        if (!DevicePlatform.isVidda(context)) {
+            val direct = queryDirectTvProvider(appLabels)
+            if (direct != null) {
+                runCatching { cacheFile.writeText(json.encodeToString(direct)) }
+                return@withContext TvMediaLoadResult(direct, AdbStatus.UNAVAILABLE)
+            }
+            if (!offerAuthPrompt) {
+                return@withContext TvMediaLoadResult(loadCached(), AdbStatus.UNAVAILABLE)
+            }
+        }
+
         val apk = context.packageCodePath.replace("'", "'\\''")
         val cmd = buildString {
             append("CLASSPATH='").append(apk).append("' app_process /system/bin ")
@@ -71,10 +83,47 @@ class TvMediaRepository(
         }
     }
 
+    private fun queryDirectTvProvider(appLabels: Map<String, String>): TvMediaSnapshot? {
+        val channelsJson = queryTableJson("channel", CHANNEL_COLS.split(',')) ?: return null
+        val previewJson = queryTableJson("preview_program", PREVIEW_COLS.split(',')) ?: JSONArray()
+        val watchNextJson = queryTableJson("watch_next_program", WATCH_NEXT_COLS.split(',')) ?: JSONArray()
+        return buildSnapshotFromJson(channelsJson, previewJson, watchNextJson, appLabels)
+    }
+
+    private fun queryTableJson(table: String, cols: List<String>): JSONArray? = runCatching {
+        val uri = Uri.parse("content://android.media.tv/$table")
+        val arr = JSONArray()
+        context.contentResolver.query(uri, cols.toTypedArray(), null, null, null)?.use { c ->
+            while (c.moveToNext()) {
+                val obj = JSONObject()
+                for (i in 0 until c.columnCount) {
+                    val name = c.getColumnName(i)
+                    when (c.getType(i)) {
+                        android.database.Cursor.FIELD_TYPE_INTEGER -> obj.put(name, c.getLong(i))
+                        android.database.Cursor.FIELD_TYPE_FLOAT -> obj.put(name, c.getDouble(i))
+                        android.database.Cursor.FIELD_TYPE_STRING -> obj.put(name, c.getString(i))
+                        else -> obj.put(name, JSONObject.NULL)
+                    }
+                }
+                arr.put(obj)
+            }
+        } ?: return null
+        arr
+    }.getOrNull()
+
     private fun parseShellOutput(output: String, appLabels: Map<String, String>): TvMediaSnapshot? {
         val channelsJson = extractArray(output, "channel") ?: return null
         val previewJson = extractArray(output, "preview_program") ?: JSONArray()
         val watchNextJson = extractArray(output, "watch_next_program") ?: JSONArray()
+        return buildSnapshotFromJson(channelsJson, previewJson, watchNextJson, appLabels)
+    }
+
+    private fun buildSnapshotFromJson(
+        channelsJson: JSONArray,
+        previewJson: JSONArray,
+        watchNextJson: JSONArray,
+        appLabels: Map<String, String>,
+    ): TvMediaSnapshot {
         val installedCache = HashMap<String, Boolean>()
         fun isInstalled(pkg: String): Boolean = installedCache.getOrPut(pkg) {
             runCatching { context.packageManager.getPackageInfo(pkg, 0); true }.getOrDefault(false)

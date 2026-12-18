@@ -9,6 +9,7 @@ import android.media.MediaRecorder
 import android.net.LocalSocket
 import android.net.LocalSocketAddress
 import android.os.SystemClock
+import dev.xdark.aethertv.platform.DevicePlatform
 import java.io.Closeable
 import java.io.IOException
 import java.io.InputStream
@@ -110,9 +111,11 @@ class RemoteMic private constructor(
         private const val SOCKET_NAME = "GETSYSTEMPCMDATALOCAL"
 
         fun open(context: Context): RemoteMic {
-            openHisenseSocket(context.packageName)?.let { return it }
+            if (DevicePlatform.isVidda(context)) {
+                openHisenseSocket(context.packageName)?.let { return it }
+            }
             openStandardAudioRecord(context)?.let { return it }
-            throw IOException("Не удалось открыть микрофон (HsPcmShare и AudioRecord недоступны)")
+            throw IOException("Не удалось открыть микрофон (AudioRecord недоступен)")
         }
 
         private fun openHisenseSocket(who: String): RemoteMic? {

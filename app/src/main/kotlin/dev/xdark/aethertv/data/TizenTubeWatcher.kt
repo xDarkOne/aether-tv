@@ -11,6 +11,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import dev.xdark.aethertv.model.MediaCard
+import dev.xdark.aethertv.platform.DevicePlatform
 import dev.xdark.aethertv.vidda.AetherNotificationListener
 import dev.xdark.aethertv.vidda.LocalAdbClient
 import java.io.File
@@ -154,8 +155,8 @@ class TizenTubeWatcher(
     }
 
     private suspend fun probeLiveTizenTubeCard(): MediaCard? {
-        // 1. Query DevTools socket via local ADB for exact YouTube videoId + title
-        val devToolsJson = adb.tizenTubePages()
+        // 1. Query DevTools socket via local ADB for exact YouTube videoId + title (Vidda only)
+        val devToolsJson = if (DevicePlatform.isVidda(context)) adb.tizenTubePages() else null
         var videoId: String? = null
         var pageTitle: String? = null
         if (!devToolsJson.isNullOrBlank()) {

@@ -85,6 +85,8 @@ private enum class CcPage { MAIN, HDMI, SETTINGS }
 @Composable
 fun ControlCenterOverlay(
     visible: Boolean,
+    isViddaDevice: Boolean = true,
+    platformName: String = "Vidda",
     timeText: String,
     weather: WeatherInfo?,
     nowPlaying: NowPlayingInfo?,
@@ -194,6 +196,10 @@ fun ControlCenterOverlay(
         }
         if (focusBody) focusPageBodyToken++
     }
+
+    val showHdmiTab = isViddaDevice || inputs.isNotEmpty()
+    val rightFromMain = if (showHdmiTab) CcPage.HDMI else CcPage.SETTINGS
+    val leftFromSettings = if (showHdmiTab) CcPage.HDMI else CcPage.MAIN
 
     val activeHdmiSummary = remember(inputs) {
         val working = inputs.firstOrNull { it.status is InputStatus.Working }
@@ -325,12 +331,14 @@ fun ControlCenterOverlay(
                                 onSelect = { switchToPage(CcPage.MAIN, focusBody = false) },
                                 onConfirm = { switchToPage(CcPage.MAIN, focusBody = true) },
                             )
-                            HeaderTabButton(
-                                symbol = TvOsSymbol.Hdmi,
-                                highlighted = page == CcPage.HDMI,
-                                onSelect = { switchToPage(CcPage.HDMI, focusBody = false) },
-                                onConfirm = { switchToPage(CcPage.HDMI, focusBody = true) },
-                            )
+                            if (showHdmiTab) {
+                                HeaderTabButton(
+                                    symbol = TvOsSymbol.Hdmi,
+                                    highlighted = page == CcPage.HDMI,
+                                    onSelect = { switchToPage(CcPage.HDMI, focusBody = false) },
+                                    onConfirm = { switchToPage(CcPage.HDMI, focusBody = true) },
+                                )
+                            }
                             HeaderTabButton(
                                 symbol = TvOsSymbol.Sliders,
                                 highlighted = page == CcPage.SETTINGS,
@@ -409,7 +417,7 @@ fun ControlCenterOverlay(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .height(56.dp)
-                                                    .edgeTabSwipe(onRight = { switchToPage(CcPage.HDMI) }),
+                                                    .edgeTabSwipe(onRight = { switchToPage(rightFromMain) }),
                                             ) { fg, subFg ->
                                                 Row(
                                                     verticalAlignment = Alignment.CenterVertically,
@@ -444,50 +452,92 @@ fun ControlCenterOverlay(
                                                 }
                                             }
 
-                                            BentoGlassButton(
-                                                shape = RoundedCornerShape(28.dp),
-                                                blurredBackdrop = blurredBackdrop,
-                                                rootWidthPx = rootWidthPx,
-                                                rootHeightPx = rootHeightPx,
-                                                onClick = { switchToPage(CcPage.HDMI) },
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .height(56.dp)
-                                                    .edgeTabSwipe(onRight = { switchToPage(CcPage.HDMI) }),
-                                            ) { fg, subFg ->
-                                                Row(
-                                                    verticalAlignment = Alignment.CenterVertically,
+                                            if (showHdmiTab) {
+                                                BentoGlassButton(
+                                                    shape = RoundedCornerShape(28.dp),
+                                                    blurredBackdrop = blurredBackdrop,
+                                                    rootWidthPx = rootWidthPx,
+                                                    rootHeightPx = rootHeightPx,
+                                                    onClick = { switchToPage(CcPage.HDMI) },
                                                     modifier = Modifier
-                                                        .fillMaxSize()
-                                                        .padding(horizontal = 14.dp),
-                                                ) {
-                                                    TvOsIcon(
-                                                        symbol = TvOsSymbol.Hdmi,
-                                                        tint = if (inputs.any { it.status is InputStatus.Working }) {
-                                                            TvOsColors.ActiveGreen
-                                                        } else {
-                                                            fg
-                                                        },
-                                                        size = 18.dp,
-                                                    )
-                                                    Spacer(modifier = Modifier.width(10.dp))
-                                                    Column(modifier = Modifier.weight(1f)) {
-                                                        Text(
-                                                            text = "HDMI",
-                                                            color = fg,
-                                                            style = TvOsTypography.CardLabel.copy(
-                                                                fontSize = 12.sp,
-                                                                fontWeight = FontWeight.SemiBold,
-                                                            ),
-                                                            maxLines = 1,
+                                                        .fillMaxWidth()
+                                                        .height(56.dp)
+                                                        .edgeTabSwipe(onRight = { switchToPage(CcPage.HDMI) }),
+                                                ) { fg, subFg ->
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        modifier = Modifier
+                                                            .fillMaxSize()
+                                                            .padding(horizontal = 14.dp),
+                                                    ) {
+                                                        TvOsIcon(
+                                                            symbol = TvOsSymbol.Hdmi,
+                                                            tint = if (inputs.any { it.status is InputStatus.Working }) {
+                                                                TvOsColors.ActiveGreen
+                                                            } else {
+                                                                fg
+                                                            },
+                                                            size = 18.dp,
                                                         )
-                                                        Text(
-                                                            text = activeHdmiSummary,
-                                                            color = subFg,
-                                                            style = TvOsTypography.CardLabel.copy(fontSize = 10.sp),
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis,
-                                                        )
+                                                        Spacer(modifier = Modifier.width(10.dp))
+                                                        Column(modifier = Modifier.weight(1f)) {
+                                                            Text(
+                                                                text = "HDMI",
+                                                                color = fg,
+                                                                style = TvOsTypography.CardLabel.copy(
+                                                                    fontSize = 12.sp,
+                                                                    fontWeight = FontWeight.SemiBold,
+                                                                ),
+                                                                maxLines = 1,
+                                                            )
+                                                            Text(
+                                                                text = activeHdmiSummary,
+                                                                color = subFg,
+                                                                style = TvOsTypography.CardLabel.copy(fontSize = 10.sp),
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            } else {
+                                                BentoGlassButton(
+                                                    shape = RoundedCornerShape(28.dp),
+                                                    blurredBackdrop = blurredBackdrop,
+                                                    rootWidthPx = rootWidthPx,
+                                                    rootHeightPx = rootHeightPx,
+                                                    onClick = onOpenProjectorSettings,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(56.dp)
+                                                        .edgeTabSwipe(onRight = { switchToPage(rightFromMain) }),
+                                                ) { fg, subFg ->
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        modifier = Modifier
+                                                            .fillMaxSize()
+                                                            .padding(horizontal = 14.dp),
+                                                    ) {
+                                                        TvOsIcon(symbol = TvOsSymbol.Settings, tint = fg, size = 18.dp)
+                                                        Spacer(modifier = Modifier.width(10.dp))
+                                                        Column(modifier = Modifier.weight(1f)) {
+                                                            Text(
+                                                                text = "Проектор",
+                                                                color = fg,
+                                                                style = TvOsTypography.CardLabel.copy(
+                                                                    fontSize = 12.sp,
+                                                                    fontWeight = FontWeight.SemiBold,
+                                                                ),
+                                                                maxLines = 1,
+                                                            )
+                                                            Text(
+                                                                text = "Настройки $platformName",
+                                                                color = subFg,
+                                                                style = TvOsTypography.CardLabel.copy(fontSize = 10.sp),
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                            )
+                                                        }
                                                     }
                                                 }
                                             }
@@ -533,39 +583,77 @@ fun ControlCenterOverlay(
                                             }
                                         }
 
-                                        BentoGlassButton(
-                                            shape = RoundedCornerShape(28.dp),
-                                            blurredBackdrop = blurredBackdrop,
-                                            rootWidthPx = rootWidthPx,
-                                            rootHeightPx = rootHeightPx,
-                                            active = sleepTimerMinutes != null,
-                                            onClick = onCycleSleepTimer,
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .height(54.dp)
-                                                .edgeTabSwipe(onRight = { switchToPage(CcPage.HDMI) }),
-                                        ) { fg, subFg ->
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp),
-                                            ) {
-                                                TvOsIcon(symbol = TvOsSymbol.SleepTimer, tint = fg, size = 18.dp)
-                                                Spacer(modifier = Modifier.width(9.dp))
-                                                Column {
-                                                    Text(
-                                                        text = "Таймер",
-                                                        color = fg,
-                                                        style = TvOsTypography.CardLabel.copy(
-                                                            fontSize = 12.sp,
-                                                            fontWeight = FontWeight.SemiBold,
-                                                        ),
-                                                    )
-                                                    Text(
-                                                        text = sleepTimerMinutes?.let { "$it мин" } ?: "Выкл",
-                                                        color = subFg,
-                                                        style = TvOsTypography.CardLabel.copy(fontSize = 10.sp),
-                                                        maxLines = 1,
-                                                    )
+                                        if (isViddaDevice) {
+                                            BentoGlassButton(
+                                                shape = RoundedCornerShape(28.dp),
+                                                blurredBackdrop = blurredBackdrop,
+                                                rootWidthPx = rootWidthPx,
+                                                rootHeightPx = rootHeightPx,
+                                                active = sleepTimerMinutes != null,
+                                                onClick = onCycleSleepTimer,
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .height(54.dp)
+                                                    .edgeTabSwipe(onRight = { switchToPage(rightFromMain) }),
+                                            ) { fg, subFg ->
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp),
+                                                ) {
+                                                    TvOsIcon(symbol = TvOsSymbol.SleepTimer, tint = fg, size = 18.dp)
+                                                    Spacer(modifier = Modifier.width(9.dp))
+                                                    Column {
+                                                        Text(
+                                                            text = "Таймер",
+                                                            color = fg,
+                                                            style = TvOsTypography.CardLabel.copy(
+                                                                fontSize = 12.sp,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                            ),
+                                                        )
+                                                        Text(
+                                                            text = sleepTimerMinutes?.let { "$it мин" } ?: "Выкл",
+                                                            color = subFg,
+                                                            style = TvOsTypography.CardLabel.copy(fontSize = 10.sp),
+                                                            maxLines = 1,
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            BentoGlassButton(
+                                                shape = RoundedCornerShape(28.dp),
+                                                blurredBackdrop = blurredBackdrop,
+                                                rootWidthPx = rootWidthPx,
+                                                rootHeightPx = rootHeightPx,
+                                                onClick = onOpenAllApps,
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .height(54.dp)
+                                                    .edgeTabSwipe(onRight = { switchToPage(rightFromMain) }),
+                                            ) { fg, subFg ->
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp),
+                                                ) {
+                                                    TvOsIcon(symbol = TvOsSymbol.Sliders, tint = fg, size = 18.dp)
+                                                    Spacer(modifier = Modifier.width(9.dp))
+                                                    Column {
+                                                        Text(
+                                                            text = "Прилож.",
+                                                            color = fg,
+                                                            style = TvOsTypography.CardLabel.copy(
+                                                                fontSize = 12.sp,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                            ),
+                                                        )
+                                                        Text(
+                                                            text = "$totalAppsCount шт.",
+                                                            color = subFg,
+                                                            style = TvOsTypography.CardLabel.copy(fontSize = 10.sp),
+                                                            maxLines = 1,
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
@@ -628,7 +716,7 @@ fun ControlCenterOverlay(
                                                 onClick = onSkipNextMedia,
                                                 modifier = Modifier
                                                     .size(52.dp)
-                                                    .edgeTabSwipe(onRight = { switchToPage(CcPage.HDMI) }),
+                                                    .edgeTabSwipe(onRight = { switchToPage(rightFromMain) }),
                                             ) { fg, _ ->
                                                 Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
                                                     TvOsIcon(symbol = TvOsSymbol.SkipNext, tint = fg, size = 18.dp)
@@ -667,7 +755,16 @@ fun ControlCenterOverlay(
                                             rootWidthPx = rootWidthPx,
                                             rootHeightPx = rootHeightPx,
                                             onClick = { onStepVolume(+1) },
-                                            modifier = Modifier.weight(1f).height(44.dp),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(44.dp)
+                                                .then(
+                                                    if (!isViddaDevice && !accessibilityActive) {
+                                                        Modifier.edgeTabSwipe(onRight = { switchToPage(rightFromMain) })
+                                                    } else {
+                                                        Modifier
+                                                    },
+                                                ),
                                         ) { fg, _ ->
                                             Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
                                                 Text(
@@ -680,26 +777,28 @@ fun ControlCenterOverlay(
                                                 )
                                             }
                                         }
-                                        BentoGlassButton(
-                                            shape = RoundedCornerShape(24.dp),
-                                            blurredBackdrop = blurredBackdrop,
-                                            rootWidthPx = rootWidthPx,
-                                            rootHeightPx = rootHeightPx,
-                                            onClick = onOpenAppSwitcher,
-                                            modifier = Modifier
-                                                .weight(1.1f)
-                                                .height(44.dp)
-                                                .edgeTabSwipe(onRight = { switchToPage(CcPage.HDMI) }),
-                                        ) { fg, _ ->
-                                            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                                                Text(
-                                                    text = "Недавние",
-                                                    color = fg,
-                                                    style = TvOsTypography.CardLabel.copy(
-                                                        fontSize = 11.sp,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                    ),
-                                                )
+                                        if (isViddaDevice || accessibilityActive) {
+                                            BentoGlassButton(
+                                                shape = RoundedCornerShape(24.dp),
+                                                blurredBackdrop = blurredBackdrop,
+                                                rootWidthPx = rootWidthPx,
+                                                rootHeightPx = rootHeightPx,
+                                                onClick = onOpenAppSwitcher,
+                                                modifier = Modifier
+                                                    .weight(1.1f)
+                                                    .height(44.dp)
+                                                    .edgeTabSwipe(onRight = { switchToPage(rightFromMain) }),
+                                            ) { fg, _ ->
+                                                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                                                    Text(
+                                                        text = "Недавние",
+                                                        color = fg,
+                                                        style = TvOsTypography.CardLabel.copy(
+                                                            fontSize = 11.sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                        ),
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -747,12 +846,16 @@ fun ControlCenterOverlay(
                                             rootWidthPx = rootWidthPx,
                                             rootHeightPx = rootHeightPx,
                                             onClick = { switchToPage(CcPage.SETTINGS) },
-                                            modifier = Modifier.edgeTabSwipe(onRight = { switchToPage(CcPage.HDMI) }),
+                                            modifier = Modifier.edgeTabSwipe(onRight = { switchToPage(rightFromMain) }),
                                         )
                                     }
 
                                     Text(
-                                        text = "${wallpaperPreset.title} · ▶ HDMI / Параметры",
+                                        text = if (showHdmiTab) {
+                                            "${wallpaperPreset.title} · ▶ HDMI / Параметры"
+                                        } else {
+                                            "${wallpaperPreset.title} · ▶ Параметры"
+                                        },
                                         color = TvOsColors.TextSecondary.copy(alpha = 0.72f),
                                         style = TvOsTypography.CardLabel.copy(fontSize = 11.sp),
                                         modifier = Modifier.padding(start = 6.dp, top = 2.dp),
@@ -823,7 +926,7 @@ fun ControlCenterOverlay(
                                 Column(
                                     verticalArrangement = Arrangement.spacedBy(6.dp),
                                     modifier = Modifier.edgeTabSwipe(
-                                        onLeft = { switchToPage(CcPage.HDMI) },
+                                        onLeft = { switchToPage(leftFromSettings) },
                                     ),
                                 ) {
                                     Text(
@@ -874,31 +977,45 @@ fun ControlCenterOverlay(
                                                 onClick = onOpenAllApps,
                                             )
                                         }
-                                        item {
-                                            SettingsGlassRow(
-                                                title = "Пульт Vidda и App Switcher",
-                                                value = if (accessibilityActive) "Вкл ✓ (выкл)" else "Выкл (включить)",
-                                                active = accessibilityActive,
-                                                blurredBackdrop = blurredBackdrop,
-                                                rootWidthPx = rootWidthPx,
-                                                rootHeightPx = rootHeightPx,
-                                                onClick = onEnableViddaRemote,
-                                            )
-                                        }
-                                        item {
-                                            SettingsGlassRow(
-                                                title = "TV-каналы и Watch Next",
-                                                value = when (adbStatus) {
-                                                    AdbStatus.CONNECTED -> "$mediaItemsCount шт. · Обновить"
-                                                    AdbStatus.NEEDS_AUTH -> "Разрешить ADB"
-                                                    else -> adbStatus.label
-                                                },
-                                                active = adbStatus == AdbStatus.CONNECTED,
-                                                blurredBackdrop = blurredBackdrop,
-                                                rootWidthPx = rootWidthPx,
-                                                rootHeightPx = rootHeightPx,
-                                                onClick = onConnectOrRefreshAdb,
-                                            )
+                                        if (isViddaDevice) {
+                                            item {
+                                                SettingsGlassRow(
+                                                    title = "Пульт Vidda и App Switcher",
+                                                    value = if (accessibilityActive) "Вкл ✓ (выкл)" else "Выкл (включить)",
+                                                    active = accessibilityActive,
+                                                    blurredBackdrop = blurredBackdrop,
+                                                    rootWidthPx = rootWidthPx,
+                                                    rootHeightPx = rootHeightPx,
+                                                    onClick = onEnableViddaRemote,
+                                                )
+                                            }
+                                            item {
+                                                SettingsGlassRow(
+                                                    title = "TV-каналы и Watch Next",
+                                                    value = when (adbStatus) {
+                                                        AdbStatus.CONNECTED -> "$mediaItemsCount шт. · Обновить"
+                                                        AdbStatus.NEEDS_AUTH -> "Разрешить ADB"
+                                                        else -> adbStatus.label
+                                                    },
+                                                    active = adbStatus == AdbStatus.CONNECTED,
+                                                    blurredBackdrop = blurredBackdrop,
+                                                    rootWidthPx = rootWidthPx,
+                                                    rootHeightPx = rootHeightPx,
+                                                    onClick = onConnectOrRefreshAdb,
+                                                )
+                                            }
+                                        } else if (platformName == "JMGO") {
+                                            item {
+                                                SettingsGlassRow(
+                                                    title = "Основной лаунчер JMGO",
+                                                    value = if (accessibilityActive) "Вкл ✓ (вернуть сток)" else "Выкл (включить)",
+                                                    active = accessibilityActive,
+                                                    blurredBackdrop = blurredBackdrop,
+                                                    rootWidthPx = rootWidthPx,
+                                                    rootHeightPx = rootHeightPx,
+                                                    onClick = onEnableViddaRemote,
+                                                )
+                                            }
                                         }
                                         item {
                                             SettingsGlassRow(
@@ -999,43 +1116,49 @@ fun ControlCenterOverlay(
                                                 onClick = onToggleAutoNightSchedule,
                                             )
                                         }
-                                        item {
-                                            SettingsGlassRow(
-                                                title = "Громкость CEC (OSD)",
-                                                value = if (cecVolumeOsdEnabled) "Вкл" else "Выкл",
-                                                active = cecVolumeOsdEnabled,
-                                                blurredBackdrop = blurredBackdrop,
-                                                rootWidthPx = rootWidthPx,
-                                                rootHeightPx = rootHeightPx,
-                                                onClick = onToggleCecVolumeOsd,
-                                            )
-                                        }
-                                        item {
-                                            SettingsGlassRow(
-                                                title = "Монитор CPU и лазера",
-                                                value = if (thermalHudEnabled) "Вкл" else "Выкл",
-                                                active = thermalHudEnabled,
-                                                blurredBackdrop = blurredBackdrop,
-                                                rootWidthPx = rootWidthPx,
-                                                rootHeightPx = rootHeightPx,
-                                                onClick = onToggleThermalHud,
-                                            )
-                                        }
-                                        item {
-                                            SettingsGlassRow(
-                                                title = "Позиция термо-HUD",
-                                                value = thermalHudPosition.title,
-                                                active = thermalHudEnabled,
-                                                blurredBackdrop = blurredBackdrop,
-                                                rootWidthPx = rootWidthPx,
-                                                rootHeightPx = rootHeightPx,
-                                                onClick = onCycleThermalHudPosition,
-                                            )
+                                        if (isViddaDevice) {
+                                            item {
+                                                SettingsGlassRow(
+                                                    title = "Громкость CEC (OSD)",
+                                                    value = if (cecVolumeOsdEnabled) "Вкл" else "Выкл",
+                                                    active = cecVolumeOsdEnabled,
+                                                    blurredBackdrop = blurredBackdrop,
+                                                    rootWidthPx = rootWidthPx,
+                                                    rootHeightPx = rootHeightPx,
+                                                    onClick = onToggleCecVolumeOsd,
+                                                )
+                                            }
+                                            item {
+                                                SettingsGlassRow(
+                                                    title = "Монитор CPU и лазера",
+                                                    value = if (thermalHudEnabled) "Вкл" else "Выкл",
+                                                    active = thermalHudEnabled,
+                                                    blurredBackdrop = blurredBackdrop,
+                                                    rootWidthPx = rootWidthPx,
+                                                    rootHeightPx = rootHeightPx,
+                                                    onClick = onToggleThermalHud,
+                                                )
+                                            }
+                                            item {
+                                                SettingsGlassRow(
+                                                    title = "Позиция термо-HUD",
+                                                    value = thermalHudPosition.title,
+                                                    active = thermalHudEnabled,
+                                                    blurredBackdrop = blurredBackdrop,
+                                                    rootWidthPx = rootWidthPx,
+                                                    rootHeightPx = rootHeightPx,
+                                                    onClick = onCycleThermalHudPosition,
+                                                )
+                                            }
                                         }
                                         item {
                                             SettingsGlassRow(
                                                 title = "Системная клавиатура",
-                                                value = if (isAetherSystemImeActive) "Aether IME" else "ruKeyboard",
+                                                value = when {
+                                                    isAetherSystemImeActive -> "Aether IME"
+                                                    isViddaDevice -> "ruKeyboard"
+                                                    else -> "Выбрать →"
+                                                },
                                                 active = isAetherSystemImeActive,
                                                 blurredBackdrop = blurredBackdrop,
                                                 rootWidthPx = rootWidthPx,
@@ -1065,27 +1188,31 @@ fun ControlCenterOverlay(
                                                 onClick = onOpenVoiceSettings,
                                             )
                                         }
-                                        item {
-                                            SettingsGlassRow(
-                                                title = "Кнопки пульта",
-                                                value = "Настроить →",
-                                                active = false,
-                                                blurredBackdrop = blurredBackdrop,
-                                                rootWidthPx = rootWidthPx,
-                                                rootHeightPx = rootHeightPx,
-                                                onClick = onOpenRemoteButtons,
-                                            )
+                                        if (isViddaDevice || (platformName == "JMGO" && accessibilityActive)) {
+                                            item {
+                                                SettingsGlassRow(
+                                                    title = "Кнопки пульта",
+                                                    value = "Настроить →",
+                                                    active = false,
+                                                    blurredBackdrop = blurredBackdrop,
+                                                    rootWidthPx = rootWidthPx,
+                                                    rootHeightPx = rootHeightPx,
+                                                    onClick = onOpenRemoteButtons,
+                                                )
+                                            }
                                         }
-                                        item {
-                                            SettingsGlassRow(
-                                                title = "Автосон при простое",
-                                                value = if (autoSleepMinutes == 0) "Выкл" else "$autoSleepMinutes мин",
-                                                active = autoSleepMinutes > 0,
-                                                blurredBackdrop = blurredBackdrop,
-                                                rootWidthPx = rootWidthPx,
-                                                rootHeightPx = rootHeightPx,
-                                                onClick = onCycleAutoSleepMinutes,
-                                            )
+                                        if (isViddaDevice) {
+                                            item {
+                                                SettingsGlassRow(
+                                                    title = "Автосон при простое",
+                                                    value = if (autoSleepMinutes == 0) "Выкл" else "$autoSleepMinutes мин",
+                                                    active = autoSleepMinutes > 0,
+                                                    blurredBackdrop = blurredBackdrop,
+                                                    rootWidthPx = rootWidthPx,
+                                                    rootHeightPx = rootHeightPx,
+                                                    onClick = onCycleAutoSleepMinutes,
+                                                )
+                                            }
                                         }
                                         item {
                                             SettingsGlassRow(
@@ -1155,7 +1282,7 @@ fun ControlCenterOverlay(
                                         }
                                         item {
                                             SettingsGlassRow(
-                                                title = "Мастер настройки Vidda",
+                                                title = if (isViddaDevice) "Мастер настройки Vidda" else "Мастер настройки",
                                                 value = "Запустить →",
                                                 active = false,
                                                 blurredBackdrop = blurredBackdrop,
@@ -1186,8 +1313,8 @@ fun ControlCenterOverlay(
                                         }
                                         item {
                                             SettingsGlassRow(
-                                                title = "Диагностика и Vidda",
-                                                value = "ОЗУ · Кэш · Экран",
+                                                title = if (isViddaDevice) "Диагностика и Vidda" else "Диагностика системы",
+                                                value = if (isViddaDevice) "ОЗУ · Кэш · Экран" else "ОЗУ · CPU · Кэш",
                                                 active = false,
                                                 blurredBackdrop = blurredBackdrop,
                                                 rootWidthPx = rootWidthPx,
@@ -1195,21 +1322,23 @@ fun ControlCenterOverlay(
                                                 onClick = onOpenDiagnostics,
                                             )
                                         }
-                                        item {
-                                            SettingsGlassRow(
-                                                title = "Усыпить проектор",
-                                                value = "ADB",
-                                                active = false,
-                                                blurredBackdrop = blurredBackdrop,
-                                                rootWidthPx = rootWidthPx,
-                                                rootHeightPx = rootHeightPx,
-                                                onClick = onSleepProjector,
-                                            )
+                                        if (isViddaDevice) {
+                                            item {
+                                                SettingsGlassRow(
+                                                    title = "Усыпить проектор",
+                                                    value = "ADB",
+                                                    active = false,
+                                                    blurredBackdrop = blurredBackdrop,
+                                                    rootWidthPx = rootWidthPx,
+                                                    rootHeightPx = rootHeightPx,
+                                                    onClick = onSleepProjector,
+                                                )
+                                            }
                                         }
                                     }
 
                                     Text(
-                                        text = "◀ HDMI  ·  Назад — вернуться",
+                                        text = if (showHdmiTab) "◀ HDMI  ·  Назад — вернуться" else "◀ Дашборд  ·  Назад — вернуться",
                                         color = TvOsColors.TextMuted,
                                         style = TvOsTypography.CardLabel.copy(fontSize = 11.sp),
                                         modifier = Modifier.padding(start = 4.dp, top = 2.dp),

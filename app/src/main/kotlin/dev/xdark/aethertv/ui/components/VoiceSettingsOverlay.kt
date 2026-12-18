@@ -59,8 +59,8 @@ private enum class VoiceSettingsSection(
     val hint: String,
 ) {
     ENGINE("🎙", "Движок распознавания", "Выберите онлайн Google Voice, офлайн Vosk или автоматический режим"),
-    GOOGLE_SERVICE("☁", "Google Voice Service", "Установка org.vidda.googlevoicesearch для проекторов без Google-сервисов"),
-    VOSK_OFFLINE("📦", "Офлайн-модель Vosk (RU)", "Локальное распознавание речи с пульта Vidda без интернета (~46 МБ)"),
+    GOOGLE_SERVICE("☁", "Google Voice Service", "Онлайн-распознавание речи Google (Katniss / Vidda Voice Service)"),
+    VOSK_OFFLINE("📦", "Офлайн-модель Vosk (RU)", "Локальное распознавание речи без интернета (~46 МБ)"),
     YOUTUBE_CLIENT("▶", "Клиент YouTube", "Какое приложение считать YouTube при команде «Найди на Ютубе…»"),
     RUTUBE_CLIENT("📺", "Клиент Rutube / Futuba", "Приоритет Futuba или Rutube при команде «Найди на Рутубе…»"),
     CINEMA_AND_DEFAULT("🎬", "Кинотеатр и поиск по умолч.", "Клиент кинотеатра (LAMPA / Кинопоиск) и цель для обычных фраз"),
@@ -74,6 +74,7 @@ private enum class VoiceSettingsSection(
 @Composable
 fun VoiceSettingsOverlay(
     visible: Boolean,
+    isViddaDevice: Boolean = true,
     engineMode: VoiceEngineMode,
     defaultTarget: VoiceDefaultTarget,
     voiceServiceStatus: VoiceServiceStatus,
@@ -105,6 +106,7 @@ fun VoiceSettingsOverlay(
         enter = fadeIn(tween(150)),
         exit = fadeOut(tween(110)),
     ) {
+        val visibleSections = remember { VoiceSettingsSection.entries }
         var selectedSection by remember { mutableStateOf(VoiceSettingsSection.ENGINE) }
         val sectionRequesters = remember { VoiceSettingsSection.entries.associateWith { FocusRequester() } }
         val rightFirstFocus = remember { FocusRequester() }
@@ -238,7 +240,7 @@ fun VoiceSettingsOverlay(
                                 .fillMaxHeight(),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            itemsIndexed(VoiceSettingsSection.entries) { idx, section ->
+                            itemsIndexed(visibleSections) { idx, section ->
                                 val (summary, isGood) = summaryFor(section)
                                 VoiceSectionCard(
                                     icon = section.icon,
@@ -251,7 +253,7 @@ fun VoiceSettingsOverlay(
                                         .focusProperties {
                                             left = FocusRequester.Cancel
                                             if (idx == 0) up = FocusRequester.Cancel
-                                            if (idx == VoiceSettingsSection.entries.lastIndex) down = FocusRequester.Cancel
+                                            if (idx == visibleSections.lastIndex) down = FocusRequester.Cancel
                                             right = rightFirstFocus
                                         },
                                     onFocused = { selectedSection = section },
@@ -361,15 +363,25 @@ fun VoiceSettingsOverlay(
                                                 icon = if (voiceServiceStatus.installed) "✅" else "⬇",
                                                 title = when (voiceApkInstallState) {
                                                     is VoiceApkInstallState.Downloading ->
-                                                        "Загрузка Vidda-Voice-Service.apk (${voiceApkInstallState.percent}%)…"
+                                                        "Загрузка Google-Voice-Service.apk (${voiceApkInstallState.percent}%)…"
                                                     VoiceApkInstallState.Verifying -> "Проверка подписи SHA-256…"
-                                                    VoiceApkInstallState.Installing -> "Установка сервиса через ADB…"
+                                                    VoiceApkInstallState.Installing -> if (isViddaDevice) {
+                                                        "Установка сервиса через ADB…"
+                                                    } else {
+                                                        "Открытие установщика APK…"
+                                                    }
                                                     is VoiceApkInstallState.Done -> voiceApkInstallState.message
                                                     is VoiceApkInstallState.Error -> "Ошибка: ${voiceApkInstallState.message}"
-                                                    VoiceApkInstallState.Idle -> if (voiceServiceStatus.installed) {
-                                                        "Переустановить / обновить Vidda Voice Service"
+                                                    VoiceApkInstallState.Idle -> if (!isViddaDevice) {
+                                                        if (voiceServiceStatus.installed) {
+                                                            "Google Voice (Katniss) установлен ✓"
+                                                        } else {
+                                                            "Установите com.google.android.katniss (2.2.0.FTV.DK)"
+                                                        }
+                                                    } else if (voiceServiceStatus.installed) {
+                                                        "Переустановить / обновить Google Voice Service"
                                                     } else {
-                                                        "Скачать и установить Vidda Voice Service APK"
+                                                        "Скачать и установить Google Voice Service APK"
                                                     }
                                                 },
                                                 subtitle = statusText,
@@ -389,8 +401,16 @@ fun VoiceSettingsOverlay(
                                             item(key = "gvs_grant") {
                                                 VoiceOptionRow(
                                                     icon = "🔓",
-                                                    title = "Выдать разрешение микрофона (ADB)",
-                                                    subtitle = "Автоматически выполнит pm grant RECORD_AUDIO для org.vidda.googlevoicesearch",
+                                                    title = if (isViddaDevice) {
+                                                        "Выдать разрешение микрофона (ADB)"
+                                                    } else {
+                                                        "Выдать разрешение микрофона в настройках"
+                                                    },
+                                                    subtitle = if (isViddaDevice) {
+                                                        "Автоматически выполнит pm grant RECORD_AUDIO для org.vidda.googlevoicesearch"
+                                                    } else {
+                                                        "Откроет карточку Google Voice (Katniss) — разрешите доступ к микрофону"
+                                                    },
                                                     selected = false,
                                                     isActionPill = true,
                                                     modifier = Modifier.focusProperties {
@@ -418,7 +438,7 @@ fun VoiceSettingsOverlay(
                                             VoiceOptionRow(
                                                 icon = if (isReady) "✅" else "⬇",
                                                 title = title,
-                                                subtitle = "Работает полностью без интернета с микрофона пульта Vidda (выгружается из ОЗУ через 3 мин)",
+                                                subtitle = "Работает полностью без интернета с микрофона пульта (выгружается из ОЗУ через 3 мин)",
                                                 selected = isReady,
                                                 isActionPill = !isReady,
                                                 modifier = Modifier

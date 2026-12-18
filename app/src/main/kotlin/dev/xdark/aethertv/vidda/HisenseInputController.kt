@@ -8,9 +8,12 @@ import android.net.Uri
 import android.os.IBinder
 import android.os.Parcel
 import android.provider.Settings
+import android.view.inputmethod.InputMethodManager
 import dalvik.system.PathClassLoader
 import dev.xdark.aethertv.model.InputSource
 import dev.xdark.aethertv.model.InputStatus
+import dev.xdark.aethertv.platform.DevicePlatform
+import dev.xdark.aethertv.platform.JmgoHdmiController
 import kotlin.coroutines.resume
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -29,6 +32,8 @@ class HisenseInputController(private val context: Context) {
     private val txCodes: TransactionCodes by lazy(::resolveFirmwareCodes)
 
     suspend fun listInputs(): List<InputSource> {
+        if (DevicePlatform.isJmgo(context)) return JmgoHdmiController.listInputs()
+        if (!DevicePlatform.isVidda(context)) return emptyList()
         val snapshot = withService(SOURCE_SERVICE) { service ->
             val currentId = runCatching { service.callInt(txCodes.getCurrent) }.getOrNull()
             val ids = service.callIntArray(txCodes.getInputs).filter { it / TYPE_DIVISOR != OWN_TYPE }
@@ -68,6 +73,8 @@ class HisenseInputController(private val context: Context) {
     }
 
     suspend fun openInput(id: String): Boolean {
+        if (DevicePlatform.isJmgo(context)) return JmgoHdmiController.openInput(context, id)
+        if (!DevicePlatform.isVidda(context)) return false
         val numericId = id.toIntOrNull() ?: return false
         val tvIntent = Intent(Intent.ACTION_MAIN)
             .setComponent(LIVE_TV)
@@ -94,6 +101,7 @@ class HisenseInputController(private val context: Context) {
      * causing black video with working audio in YouTube/TizenTube, LAMPA, and all Android players!
      */
     suspend fun releaseTvOutputForAndroid(force: Boolean = false): Boolean {
+        if (!DevicePlatform.isVidda(context)) return false
         return withService(SOURCE_SERVICE) { service ->
             val currentId = runCatching { service.callInt(txCodes.getCurrent) }.getOrDefault(-1)
             val isExternalSource = currentId >= 0 && (currentId / TYPE_DIVISOR != OWN_TYPE)
@@ -253,15 +261,26 @@ object ViddaShortcuts {
     }
 
     fun openProjectorSettings(context: Context) {
-        val candidates = listOf(
-            Intent().setComponent(
-                ComponentName(
-                    "com.android.tv.settings",
-                    "com.hisense.systemsettings.MainActivity",
+        val candidates = if (DevicePlatform.isJmgo(context)) {
+            buildList {
+                context.packageManager.getLaunchIntentForPackage("com.jmgo.setting.clone")?.let { add(it) }
+                context.packageManager.getLeanbackLaunchIntentForPackage("com.jmgo.setting.clone")?.let { add(it) }
+                context.packageManager.getLaunchIntentForPackage("com.jmgo.setting.x")?.let { add(it) }
+                add(Intent(Settings.ACTION_SETTINGS))
+            }
+        } else if (DevicePlatform.isVidda(context)) {
+            listOf(
+                Intent().setComponent(
+                    ComponentName(
+                        "com.android.tv.settings",
+                        "com.hisense.systemsettings.MainActivity",
+                    ),
                 ),
-            ),
-            Intent(Settings.ACTION_SETTINGS),
-        )
+                Intent(Settings.ACTION_SETTINGS),
+            )
+        } else {
+            listOf(Intent(Settings.ACTION_SETTINGS))
+        }
         for (intent in candidates) {
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             if (runCatching { context.startActivity(intent) }.isSuccess) return
@@ -269,20 +288,38 @@ object ViddaShortcuts {
     }
 
     fun openWifiSettings(context: Context) {
-        val candidates = listOf(
-            Intent().setComponent(
-                ComponentName(
-                    "com.android.tv.settings",
-                    "com.android.tv.settings.connectivity.NetworkActivity",
+        val candidates = if (DevicePlatform.isVidda(context)) {
+            listOf(
+                Intent().setComponent(
+                    ComponentName(
+                        "com.android.tv.settings",
+                        "com.android.tv.settings.connectivity.NetworkActivity",
+                    ),
                 ),
-            ),
-            Intent(Settings.ACTION_WIFI_SETTINGS),
-        )
+                Intent(Settings.ACTION_WIFI_SETTINGS),
+            )
+        } else {
+            listOf(Intent(Settings.ACTION_WIFI_SETTINGS))
+        }
         for (intent in candidates) {
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             if (runCatching { context.startActivity(intent) }.isSuccess) return
         }
         openProjectorSettings(context)
+    }
+
+    fun openInputMethodSettings(context: Context): Boolean {
+        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        if (imm != null && runCatching { imm.showInputMethodPicker(); true }.getOrDefault(false)) {
+            return true
+        }
+        val intent = Intent(Settings.ACTION_INPUT_METHOD_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return runCatching { context.startActivity(intent); true }.getOrDefault(false)
+    }
+
+    fun openNotificationListenerSettings(context: Context): Boolean {
+        val intent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return runCatching { context.startActivity(intent); true }.getOrDefault(false)
     }
 
     fun openDisplaySettings(context: Context): Boolean {

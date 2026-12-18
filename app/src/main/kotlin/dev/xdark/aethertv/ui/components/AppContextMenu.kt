@@ -61,6 +61,7 @@ fun AppContextMenu(
     hasMultipleChannels: Boolean,
     selectedChannelLabel: String?,
     isKeyInterceptionExcluded: Boolean,
+    isViddaDevice: Boolean = true,
     blurredBackdrop: ImageBitmap?,
     rootWidthPx: Float,
     rootHeightPx: Float,
@@ -219,15 +220,17 @@ fun AppContextMenu(
                                 },
                             )
 
-                            ContextMenuButton(
-                                symbol = TvOsSymbol.ControlCenter,
-                                text = if (isKeyInterceptionExcluded) {
-                                    "Пульт: не перехватывать ✓"
-                                } else {
-                                    "Пульт: перехват Home активен"
-                                },
-                                onClick = { onToggleKeyExclusion(target) },
-                            )
+                            if (isViddaDevice) {
+                                ContextMenuButton(
+                                    symbol = TvOsSymbol.ControlCenter,
+                                    text = if (isKeyInterceptionExcluded) {
+                                        "Пульт: не перехватывать ✓"
+                                    } else {
+                                        "Пульт: перехват Home активен"
+                                    },
+                                    onClick = { onToggleKeyExclusion(target) },
+                                )
+                            }
 
                             ContextMenuButton(
                                 symbol = TvOsSymbol.Eye,

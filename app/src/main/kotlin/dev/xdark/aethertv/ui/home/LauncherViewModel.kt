@@ -5,6 +5,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.provider.Settings
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
 import androidx.lifecycle.AndroidViewModel
@@ -39,6 +40,9 @@ import dev.xdark.aethertv.model.PosterStyle
 import dev.xdark.aethertv.model.TvMediaSnapshot
 import dev.xdark.aethertv.model.WallpaperPreset
 import dev.xdark.aethertv.model.WeatherInfo
+import dev.xdark.aethertv.platform.DevicePlatform
+import dev.xdark.aethertv.platform.JmgoAccessibilityController
+import dev.xdark.aethertv.platform.ProjectorPlatform
 import dev.xdark.aethertv.ui.components.AllAppsMode
 import androidx.core.content.ContextCompat
 import dev.xdark.aethertv.ime.AetherKeyboardService
@@ -192,7 +196,11 @@ data class LauncherUiState(
     val renameAppTarget: LauncherApp? = null,
     val isScreensaverOpen: Boolean = false,
     val toastMessage: String? = null,
+    val platform: ProjectorPlatform = ProjectorPlatform.VIDDA,
 ) {
+    val isViddaDevice: Boolean
+        get() = platform == ProjectorPlatform.VIDDA
+
     val focusedAccentColor: Color
         get() = focusedApp?.let { Color(it.accentColor) } ?: Color(0xFF3A6EA5)
 
@@ -348,7 +356,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private val nowPlayingMonitor = NowPlayingMonitor(application)
     private val soundEngine = TvOsSoundEngine(application)
 
-    private val _state = MutableStateFlow(LauncherUiState())
+    private val detectedPlatform = DevicePlatform.current(application)
+    private val _state = MutableStateFlow(LauncherUiState(platform = detectedPlatform))
     val state: StateFlow<LauncherUiState> = _state.asStateFlow()
 
     private var rawApps: List<LauncherApp> = emptyList()
@@ -626,8 +635,10 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
         lastHomeResumeMillis = now
         resetIdleTimer()
-        viewModelScope.launch {
-            inputController.releaseTvOutputForAndroid(force = firstResume)
+        if (detectedPlatform == ProjectorPlatform.VIDDA) {
+            viewModelScope.launch {
+                inputController.releaseTvOutputForAndroid(force = firstResume)
+            }
         }
         // Silently re-check GitHub Releases every 4 hours when returning to Home (projector rarely reboots)
         val curUpdate = _state.value.appUpdateState
@@ -687,7 +698,11 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             val (connected, netName) = NetworkStatusReader.readNetworkLabel(getApplication())
             val hideEmpty = HIDE_EMPTY_INPUTS_KEY in prefs.hiddenInputIds
-            val rawInputs = runCatching { inputController.listInputs() }.getOrDefault(emptyList())
+            val rawInputs = if (detectedPlatform == ProjectorPlatform.VIDDA || detectedPlatform == ProjectorPlatform.JMGO) {
+                runCatching { inputController.listInputs() }.getOrDefault(emptyList())
+            } else {
+                emptyList()
+            }
             val filtered = rawInputs
                 .filter { it.id !in prefs.hiddenInputIds }
                 .filter { !hideEmpty || it.status !is InputStatus.Empty }
@@ -738,7 +753,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     accessibilityActive = a11yRunning,
                 )
             }
-            if (result.adbStatus == AdbStatus.CONNECTED) {
+            if (detectedPlatform == ProjectorPlatform.VIDDA && result.adbStatus == AdbStatus.CONNECTED) {
                 val pkg = getApplication<Application>().packageName
                 localAdb.enableNotificationListener(pkg, AetherNotificationListener::class.java.name)
                 if (!a11yRunning && !prefs.remoteServiceDisabledByUser) {
@@ -751,7 +766,13 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     showToast("TV-каналы и пульт Vidda активны ($count)")
                 }
             } else if (offerAuth) {
-                showToast("Подтвердите отладку ADB на экране проектора")
+                showToast(
+                    if (detectedPlatform == ProjectorPlatform.VIDDA) {
+                        "Подтвердите отладку ADB на экране проектора"
+                    } else {
+                        "Локальный ADB 5555 недоступен на ${detectedPlatform.displayName}"
+                    },
+                )
             }
         }
     }
@@ -782,6 +803,10 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun enableViddaRemote() {
+        if (detectedPlatform == ProjectorPlatform.JMGO) {
+            setJmgoDefaultLauncher(enabled = true)
+            return
+        }
         viewModelScope.launch {
             prefs = prefs.copy(remoteServiceDisabledByUser = false)
             prefsStore.save(prefs)
@@ -800,8 +825,13 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    /** Cleanly toggles AetherAccessibilityService ON or OFF without ever touching ViddaCecFix. */
+    /** Cleanly toggles AetherAccessibilityService ON or OFF without ever touching ViddaCecFix or JMGO Settings+. */
     fun toggleViddaRemote() {
+        if (detectedPlatform == ProjectorPlatform.JMGO) {
+            val currentlyEnabled = _state.value.accessibilityActive || JmgoAccessibilityController.isEnabled(getApplication())
+            setJmgoDefaultLauncher(enabled = !currentlyEnabled)
+            return
+        }
         if (_state.value.accessibilityActive) {
             viewModelScope.launch {
                 prefs = prefs.copy(remoteServiceDisabledByUser = true, openOnPowerOn = false)
@@ -816,6 +846,29 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             }
         } else {
             enableViddaRemote()
+        }
+    }
+
+    private fun setJmgoDefaultLauncher(enabled: Boolean) {
+        viewModelScope.launch {
+            val appCtx = getApplication<Application>()
+            prefs = prefs.copy(jmgoOverrideLauncher = enabled)
+            prefsStore.save(prefs)
+            RemoteBridge.sendReloadPrefs(appCtx)
+            JmgoAccessibilityController.setEnabled(appCtx, enabled)
+            delay(500L)
+            val active = JmgoAccessibilityController.isEnabled(appCtx)
+            _state.update { it.copy(accessibilityActive = active) }
+            if (enabled) {
+                if (active) {
+                    RemoteBridge.sendReloadPrefs(appCtx)
+                    showToast("Aether TV назначен основным лаунчером JMGO ✓")
+                } else {
+                    showToast("Не удалось включить службу — попробуйте ещё раз")
+                }
+            } else {
+                showToast("Возвращён штатный лаунчер JMGO ✓")
+            }
         }
     }
 
@@ -1338,12 +1391,36 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     }
 
     private suspend fun refreshSystemImeStatus() {
-        val cur = localAdb.getCurrentIme()
+        val cur = if (detectedPlatform == ProjectorPlatform.VIDDA) {
+            localAdb.getCurrentIme()
+        } else {
+            runCatching {
+                Settings.Secure.getString(
+                    getApplication<Application>().contentResolver,
+                    Settings.Secure.DEFAULT_INPUT_METHOD,
+                )
+            }.getOrNull()
+        }
         val isAether = cur?.contains("AetherKeyboardService") == true
         _state.update { it.copy(isAetherSystemImeActive = isAether) }
     }
 
     fun toggleSystemKeyboard() {
+        if (detectedPlatform != ProjectorPlatform.VIDDA) {
+            val opened = ViddaShortcuts.openInputMethodSettings(getApplication())
+            showToast(
+                if (opened) {
+                    "Выберите Aether Keyboard или LeanKey в системном меню"
+                } else {
+                    "Откройте «Настройки → Клавиатура» проектора"
+                },
+            )
+            viewModelScope.launch {
+                delay(1_500L)
+                refreshSystemImeStatus()
+            }
+            return
+        }
         viewModelScope.launch {
             val wantAether = !_state.value.isAetherSystemImeActive
             val targetId = if (wantAether) {
@@ -1486,6 +1563,20 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun installVoiceServiceApk() {
+        if (detectedPlatform != ProjectorPlatform.VIDDA) {
+            refreshVoiceEnvironment()
+            val st = VoiceServiceInstaller.checkStatus(getApplication())
+            showToast(
+                if (st.installed && st.hasRecordAudio) {
+                    "Google Voice (Katniss) готов к работе ✓"
+                } else if (st.installed) {
+                    "Выдайте разрешение «Микрофон» для Google Voice"
+                } else {
+                    "Установите com.google.android.katniss (2.2.0.FTV.DK) для онлайн-поиска"
+                },
+            )
+            return
+        }
         viewModelScope.launch {
             showToast("Загрузка Vidda-Voice-Service.apk…")
             val ok = VoiceServiceInstaller.downloadAndInstall(getApplication())
@@ -1497,6 +1588,23 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun grantVoiceServiceAudioPermission() {
+        if (detectedPlatform != ProjectorPlatform.VIDDA) {
+            val app = getApplication<Application>()
+            val pkg = VoiceServiceInstaller.onlineServicePackage(app)
+            val intent = Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = android.net.Uri.parse("package:$pkg")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val opened = runCatching { app.startActivity(intent); true }.getOrDefault(false)
+            showToast(
+                if (opened) {
+                    "Разрешите доступ к «Микрофону» для Google Voice"
+                } else {
+                    "Выдайте разрешение «Микрофон» для $pkg в настройках"
+                },
+            )
+            return
+        }
         viewModelScope.launch {
             val ok = VoiceServiceInstaller.grantAudioPermissionViaAdb(getApplication())
             refreshVoiceEnvironment()
@@ -1548,10 +1656,31 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun enableAetherKeyboardExplicit() {
+        if (detectedPlatform != ProjectorPlatform.VIDDA) {
+            val opened = ViddaShortcuts.openInputMethodSettings(getApplication())
+            showToast(
+                if (opened) {
+                    "Выберите Aether Keyboard в открывшемся списке"
+                } else {
+                    "Переключите клавиатуру в настройках проектора"
+                },
+            )
+            viewModelScope.launch {
+                delay(1_500L)
+                refreshSystemImeStatus()
+            }
+            return
+        }
         viewModelScope.launch {
             val ok = localAdb.enableAndSetIme(AetherKeyboardService.COMPONENT_ID)
             refreshSystemImeStatus()
             showToast(if (ok) "Клавиатура Aether Keyboard включена ✓" else "Не удалось включить (проверьте ADB)")
+        }
+    }
+
+    fun openNotificationListenerSettings() {
+        if (!ViddaShortcuts.openNotificationListenerSettings(getApplication())) {
+            ViddaShortcuts.openProjectorSettings(getApplication())
         }
     }
 

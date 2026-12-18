@@ -3,6 +3,7 @@ package dev.xdark.aethertv.data
 import android.content.Context
 import android.content.Intent
 import androidx.core.content.FileProvider
+import dev.xdark.aethertv.platform.DevicePlatform
 import dev.xdark.aethertv.vidda.AdbShellResult
 import dev.xdark.aethertv.vidda.LocalAdbClient
 import java.io.File
@@ -199,32 +200,34 @@ object AppUpdater {
 
                 _state.value = AppUpdateState.Installing(update.version)
 
-                // Path A: 1-click hands-free install via local ADB (copies to shell-readable external files dir)
-                val extDir = appCtx.getExternalFilesDir(null)
-                val adbApk = if (extDir != null) {
-                    val dst = File(extDir, "aether_update.apk")
-                    val copiedOk = runCatching {
-                        apkFile.copyTo(dst, overwrite = true)
-                        dst.length() == apkFile.length()
-                    }.getOrDefault(false)
-                    if (copiedOk) dst else {
-                        runCatching { dst.delete() }
+                // Path A: 1-click hands-free install via local ADB (Vidda only; skip 127.0.0.1:5555 timeout on JMGO/Generic)
+                if (DevicePlatform.isVidda(appCtx)) {
+                    val extDir = appCtx.getExternalFilesDir(null)
+                    val adbApk = if (extDir != null) {
+                        val dst = File(extDir, "aether_update.apk")
+                        val copiedOk = runCatching {
+                            apkFile.copyTo(dst, overwrite = true)
+                            dst.length() == apkFile.length()
+                        }.getOrDefault(false)
+                        if (copiedOk) dst else {
+                            runCatching { dst.delete() }
+                            null
+                        }
+                    } else {
                         null
                     }
-                } else {
-                    null
-                }
-                if (adbApk != null && adbApk.isFile) {
-                    val adb = LocalAdbClient(appCtx)
-                    // Detach post-install relaunch so killing our process mid-install doesn't drop am start
-                    val cmd = "pm install -r '${adbApk.absolutePath}' && rm -f '${adbApk.absolutePath}' && (nohup am start -n ${appCtx.packageName}/.MainActivity >/dev/null 2>&1 &)"
-                    val res = adb.shell(cmd, offerKey = false, timeoutMillis = 60_000)
-                    val ok = res is AdbShellResult.Ok && res.output.contains("Success", ignoreCase = true)
-                    if (ok) {
-                        apkFile.delete()
-                        return@withContext true
+                    if (adbApk != null && adbApk.isFile) {
+                        val adb = LocalAdbClient(appCtx)
+                        // Detach post-install relaunch so killing our process mid-install doesn't drop am start
+                        val cmd = "pm install -r '${adbApk.absolutePath}' && rm -f '${adbApk.absolutePath}' && (nohup am start -n ${appCtx.packageName}/.MainActivity >/dev/null 2>&1 &)"
+                        val res = adb.shell(cmd, offerKey = false, timeoutMillis = 60_000)
+                        val ok = res is AdbShellResult.Ok && res.output.contains("Success", ignoreCase = true)
+                        if (ok) {
+                            apkFile.delete()
+                            return@withContext true
+                        }
+                        runCatching { adbApk.delete() }
                     }
-                    runCatching { adbApk.delete() }
                 }
 
                 // Path B: Fallback to Android PackageInstaller UI via FileProvider

@@ -4,6 +4,8 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import dev.xdark.aethertv.MainActivity
+import dev.xdark.aethertv.platform.DevicePlatform
+import dev.xdark.aethertv.platform.JmgoAccessibilityController
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -30,23 +32,30 @@ class BootReceiver : BroadcastReceiver() {
                 val prefsFile = File(appCtx.filesDir, "aether_prefs.json")
                 val json = runCatching { if (prefsFile.isFile) JSONObject(prefsFile.readText()) else null }.getOrNull()
                 val disabledByUser = json?.optBoolean("remoteServiceDisabledByUser", false) ?: false
+                val jmgoOverride = json?.optBoolean("jmgoOverrideLauncher", false) ?: false
                 val autoStart = json?.optBoolean("openOnPowerOn", true) ?: true
 
-                if (!disabledByUser) {
+                val isVidda = DevicePlatform.isVidda(appCtx)
+                val isJmgo = DevicePlatform.isJmgo(appCtx)
+                if (isVidda && !disabledByUser) {
                     AetherHealJob.schedulePeriodic(appCtx)
                     AetherHealJob.scheduleCheckSoon(appCtx, delayMs = 3_000L)
                 } else {
                     AetherHealJob.cancelAll(appCtx)
                 }
 
-                if (action != Intent.ACTION_MY_PACKAGE_REPLACED && !disabledByUser && autoStart) {
+                if (isJmgo) {
+                    JmgoAccessibilityController.syncState(appCtx, wantEnabled = jmgoOverride)
+                }
+
+                if (action != Intent.ACTION_MY_PACKAGE_REPLACED && (!isVidda || !disabledByUser) && autoStart) {
                     val launch = Intent(appCtx, MainActivity::class.java).apply {
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
                     }
                     runCatching { appCtx.startActivity(launch) }
                 }
 
-                if (!disabledByUser) {
+                if (isVidda && !disabledByUser) {
                     withTimeoutOrNull(7_000L) {
                         delay(1_200L)
                         AccessibilityHealer.ensureRunningSuspend(appCtx)

@@ -6,6 +6,7 @@ import android.app.job.JobScheduler
 import android.app.job.JobService
 import android.content.ComponentName
 import android.content.Context
+import dev.xdark.aethertv.platform.DevicePlatform
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -30,7 +31,7 @@ class AetherHealJob : JobService() {
         runningJobs.remove(jobId)?.cancel()
         val job = scope.launch {
             try {
-                if (AccessibilityHealer.isDisabledByUser(applicationContext)) {
+                if (!DevicePlatform.isVidda(applicationContext) || AccessibilityHealer.isDisabledByUser(applicationContext)) {
                     cancelAll(applicationContext)
                 } else {
                     runCatching {
@@ -63,7 +64,7 @@ class AetherHealJob : JobService() {
         private const val INTERVAL_MS = 15L * 60L * 1000L
 
         fun schedulePeriodic(context: Context) {
-            if (AccessibilityHealer.isDisabledByUser(context)) {
+            if (!DevicePlatform.isVidda(context) || AccessibilityHealer.isDisabledByUser(context)) {
                 cancelAll(context)
                 return
             }
@@ -80,7 +81,7 @@ class AetherHealJob : JobService() {
         }
 
         fun scheduleCheckSoon(context: Context, delayMs: Long = 2_000L) {
-            if (AccessibilityHealer.isDisabledByUser(context)) {
+            if (!DevicePlatform.isVidda(context) || AccessibilityHealer.isDisabledByUser(context)) {
                 cancelAll(context)
                 return
             }

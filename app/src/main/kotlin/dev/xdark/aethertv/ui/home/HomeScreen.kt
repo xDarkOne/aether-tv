@@ -633,6 +633,8 @@ fun HomeScreen(
             // 4. Boxless Floating Bento Control Center + Settings + HDMI Switcher
             ControlCenterOverlay(
                 visible = state.isControlCenterOpen,
+                isViddaDevice = state.isViddaDevice,
+                platformName = state.platform.displayName,
                 timeText = state.timeText,
                 weather = state.weather,
                 nowPlaying = state.nowPlaying,
@@ -793,6 +795,8 @@ fun HomeScreen(
             // 4g. Vidda C2 Ultra System Diagnostics & Quick Hardware Controls
             DiagnosticsOverlay(
                 visible = state.isDiagnosticsOpen,
+                isViddaDevice = state.isViddaDevice,
+                platformName = state.platform.displayName,
                 adbStatus = state.adbStatus,
                 accessibilityActive = state.accessibilityActive,
                 mediaItemsCount = state.totalMediaCount,
@@ -811,6 +815,8 @@ fun HomeScreen(
                 onTurnScreenOff = viewModel::turnScreenOffAudioOnly,
                 onOpenDisplaySettings = viewModel::openDisplaySettings,
                 onOpenSoundSettings = viewModel::openSoundSettings,
+                onOpenProjectorSettings = viewModel::openProjectorSettings,
+                onOpenNotificationSettings = viewModel::openNotificationListenerSettings,
                 onSleepProjector = viewModel::sleepProjector,
                 onRebootProjector = viewModel::rebootProjector,
                 onDismiss = viewModel::closeDiagnostics,
@@ -879,6 +885,7 @@ fun HomeScreen(
                 hasMultipleChannels = appChannels.size >= 2,
                 selectedChannelLabel = selectedChannelLabel,
                 isKeyInterceptionExcluded = menuApp?.let { it.packageName in state.excludedKeyPackages } == true,
+                isViddaDevice = state.isViddaDevice,
                 blurredBackdrop = blurredBackdrop,
                 rootWidthPx = rootW,
                 rootHeightPx = rootH,
@@ -965,6 +972,7 @@ fun HomeScreen(
             // 8c. Modern Apple tvOS Two-Pane Voice Search & Fork Preferences Overlay
             VoiceSettingsOverlay(
                 visible = state.isVoiceSettingsOpen,
+                isViddaDevice = state.isViddaDevice,
                 engineMode = state.voiceEngineMode,
                 defaultTarget = state.voiceDefaultTarget,
                 voiceServiceStatus = state.voiceServiceStatus,
@@ -1002,6 +1010,7 @@ fun HomeScreen(
             }
             SetupWizardOverlay(
                 visible = state.isSetupWizardOpen,
+                platform = state.platform,
                 adbStatus = state.adbStatus,
                 accessibilityActive = state.accessibilityActive,
                 isAetherSystemImeActive = state.isAetherSystemImeActive,

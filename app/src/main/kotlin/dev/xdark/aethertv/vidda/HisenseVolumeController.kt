@@ -3,29 +3,52 @@ package dev.xdark.aethertv.vidda
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
+import dev.xdark.aethertv.platform.DevicePlatform
 
 class HisenseVolumeController(private val context: Context) {
     fun toggleMute(): Boolean {
-        val intent = Intent(SYSTEM_KEY).putExtra(Intent.EXTRA_KEY_EVENT, KEYCODE_MUTE)
-        if (context.packageManager.queryBroadcastReceivers(intent, 0).isEmpty()) return false
-        context.sendOrderedBroadcast(intent.addFlags(Intent.FLAG_RECEIVER_FOREGROUND), null)
-        return true
+        if (DevicePlatform.isVidda(context)) {
+            val intent = Intent(SYSTEM_KEY).putExtra(Intent.EXTRA_KEY_EVENT, KEYCODE_MUTE)
+            if (context.packageManager.queryBroadcastReceivers(intent, 0).isNotEmpty()) {
+                context.sendOrderedBroadcast(intent.addFlags(Intent.FLAG_RECEIVER_FOREGROUND), null)
+                return true
+            }
+        }
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
+        return runCatching {
+            am.adjustStreamVolume(
+                AudioManager.STREAM_MUSIC,
+                AudioManager.ADJUST_TOGGLE_MUTE,
+                AudioManager.FLAG_SHOW_UI,
+            )
+            true
+        }.getOrDefault(false)
     }
 
     fun stepVolume(deltaPercent: Int): Boolean {
-        val receiver = ComponentName(BASE_PACKAGE, "$BASE_PACKAGE.MainReceiver")
-        val check = Intent(VOLUME_ACTION).setComponent(receiver)
-        if (context.packageManager.queryBroadcastReceivers(check, 0).isEmpty()) return false
-        val intent = Intent(VOLUME_ACTION)
-            .setComponent(receiver)
-            .putExtra("packageName", context.packageName)
-            .putExtra("keyCode", if (deltaPercent >= 0) KEY_RAISE else KEY_LOWER)
-            .putExtra("keyValue", kotlin.math.abs(deltaPercent))
-        context.sendBroadcast(intent)
-        return true
+        if (DevicePlatform.isVidda(context)) {
+            val receiver = ComponentName(BASE_PACKAGE, "$BASE_PACKAGE.MainReceiver")
+            val check = Intent(VOLUME_ACTION).setComponent(receiver)
+            if (context.packageManager.queryBroadcastReceivers(check, 0).isNotEmpty()) {
+                val intent = Intent(VOLUME_ACTION)
+                    .setComponent(receiver)
+                    .putExtra("packageName", context.packageName)
+                    .putExtra("keyCode", if (deltaPercent >= 0) KEY_RAISE else KEY_LOWER)
+                    .putExtra("keyValue", kotlin.math.abs(deltaPercent))
+                context.sendBroadcast(intent)
+                return true
+            }
+        }
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
+        val direction = if (deltaPercent >= 0) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER
+        return runCatching {
+            am.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, AudioManager.FLAG_SHOW_UI)
+            true
+        }.getOrDefault(false)
     }
 
     private companion object {

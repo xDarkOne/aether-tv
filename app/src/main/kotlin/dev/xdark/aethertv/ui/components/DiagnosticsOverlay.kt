@@ -73,6 +73,8 @@ private data class DiagMetrics(
 @Composable
 fun DiagnosticsOverlay(
     visible: Boolean,
+    isViddaDevice: Boolean = true,
+    platformName: String = "Vidda",
     adbStatus: AdbStatus,
     accessibilityActive: Boolean,
     mediaItemsCount: Int,
@@ -91,6 +93,8 @@ fun DiagnosticsOverlay(
     onTurnScreenOff: () -> Unit,
     onOpenDisplaySettings: () -> Unit,
     onOpenSoundSettings: () -> Unit,
+    onOpenProjectorSettings: () -> Unit = {},
+    onOpenNotificationSettings: () -> Unit = {},
     onSleepProjector: () -> Unit,
     onRebootProjector: () -> Unit,
     onDismiss: () -> Unit,
@@ -170,7 +174,7 @@ fun DiagnosticsOverlay(
                     modifier = Modifier.padding(24.dp),
                 ) {
                     Text(
-                        text = "Диагностика и система Vidda",
+                        text = if (isViddaDevice) "Диагностика и система Vidda" else "Диагностика · $platformName",
                         color = TvOsColors.TextPrimary,
                         style = TvOsTypography.HeroTitle.copy(fontSize = 19.sp),
                     )
@@ -191,11 +195,13 @@ fun DiagnosticsOverlay(
                             modifier = Modifier.weight(1f),
                         )
                         DiagMetricCard(
-                            label = "CPU / Лазер",
+                            label = if (isViddaDevice) "CPU / Лазер" else "Температура CPU",
                             value = buildString {
                                 append(telemetry.cpuTempC?.let { "${it}°" } ?: "—")
-                                telemetry.laserTempC?.let { append(" / ${it}°") }
-                                telemetry.fanLevel?.let { append(" · F$it") }
+                                if (isViddaDevice) {
+                                    telemetry.laserTempC?.let { append(" / ${it}°") }
+                                    telemetry.fanLevel?.let { append(" · F$it") }
+                                }
                             },
                             modifier = Modifier.weight(1f),
                         )
@@ -215,16 +221,18 @@ fun DiagnosticsOverlay(
                             value = metrics.imageCacheMb,
                             modifier = Modifier.weight(1f),
                         )
-                        DiagMetricCard(
-                            label = "CEC громкость",
-                            value = when {
-                                telemetry.cecMuted -> "MUTE"
-                                telemetry.cecVolume != null -> "${telemetry.cecVolume}%"
-                                telemetry.streamConnected -> "Слушает"
-                                else -> "Выкл"
-                            },
-                            modifier = Modifier.weight(1f),
-                        )
+                        if (isViddaDevice) {
+                            DiagMetricCard(
+                                label = "CEC громкость",
+                                value = when {
+                                    telemetry.cecMuted -> "MUTE"
+                                    telemetry.cecVolume != null -> "${telemetry.cecVolume}%"
+                                    telemetry.streamConnected -> "Слушает"
+                                    else -> "Выкл"
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
                     }
 
                     // Service statuses
@@ -236,76 +244,91 @@ fun DiagnosticsOverlay(
                             .background(Color.White.copy(alpha = 0.07f))
                             .padding(horizontal = 14.dp, vertical = 10.dp),
                     ) {
-                        DiagStatusLine("Локальный ADB (TV-каналы)", "${adbStatus.label} · $mediaItemsCount шт.", adbStatus == AdbStatus.CONNECTED)
-                        DiagStatusLine("Пульт Vidda (Accessibility)", if (accessibilityActive) "Активно ✓" else "Выкл", accessibilityActive)
+                        if (isViddaDevice) {
+                            DiagStatusLine("Локальный ADB (TV-каналы)", "${adbStatus.label} · $mediaItemsCount шт.", adbStatus == AdbStatus.CONNECTED)
+                            DiagStatusLine("Пульт Vidda (Accessibility)", if (accessibilityActive) "Активно ✓" else "Выкл", accessibilityActive)
+                        } else {
+                            DiagStatusLine("Платформа", "$platformName (режим без модулей Vidda)", true)
+                            if (platformName == "JMGO") {
+                                DiagStatusLine(
+                                    "Основной лаунчер JMGO",
+                                    if (accessibilityActive) "Aether TV ✓" else "Штатный JMGO",
+                                    accessibilityActive,
+                                )
+                            }
+                        }
                         DiagStatusLine(
                             "Медиа-сессии (Now Playing / TizenTube)",
                             if (metrics.notificationListenerActive) "Активно ✓" else "Ожидание",
                             metrics.notificationListenerActive,
                         )
-                        DiagStatusLine(
-                            "Поток CEC / Лазер (logcat C2)",
-                            if (telemetry.streamConnected) "Активно ✓" else "Остановлен (0% CPU)",
-                            telemetry.streamConnected,
-                        )
+                        if (isViddaDevice) {
+                            DiagStatusLine(
+                                "Поток CEC / Лазер (logcat C2)",
+                                if (telemetry.streamConnected) "Активно ✓" else "Остановлен (0% CPU)",
+                                telemetry.streamConnected,
+                            )
+                        }
                     }
 
-                    // Actions row 0: Vidda C2 Ultra OSD toggles
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        DiagActionButton(
-                            label = "CEC OSD: ${if (cecVolumeOsdEnabled) "Вкл ✓" else "Выкл"}",
-                            onClick = onToggleCecVolumeOsd,
-                            modifier = Modifier
-                                .weight(1f)
-                                .focusRequester(firstFocus),
-                        )
-                        DiagActionButton(
-                            label = "Термо-HUD: ${if (thermalHudEnabled) "Вкл ✓" else "Выкл"}",
-                            onClick = onToggleThermalHud,
-                            modifier = Modifier.weight(1f),
-                        )
-                        DiagActionButton(
-                            label = "Угол: ${thermalHudPosition.title.substringBefore(' ')}",
-                            onClick = onCycleThermalHudPosition,
-                            modifier = Modifier.weight(0.95f),
-                        )
+                    if (isViddaDevice) {
+                        // Actions row 0: Vidda C2 Ultra OSD toggles
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            DiagActionButton(
+                                label = "CEC OSD: ${if (cecVolumeOsdEnabled) "Вкл ✓" else "Выкл"}",
+                                onClick = onToggleCecVolumeOsd,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .focusRequester(firstFocus),
+                            )
+                            DiagActionButton(
+                                label = "Термо-HUD: ${if (thermalHudEnabled) "Вкл ✓" else "Выкл"}",
+                                onClick = onToggleThermalHud,
+                                modifier = Modifier.weight(1f),
+                            )
+                            DiagActionButton(
+                                label = "Угол: ${thermalHudPosition.title.substringBefore(' ')}",
+                                onClick = onCycleThermalHudPosition,
+                                modifier = Modifier.weight(0.95f),
+                            )
+                        }
+
+                        // Actions row 1: Screen off + Display + Sound
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            DiagActionButton(
+                                label = "Экран выкл (звук)",
+                                onClick = {
+                                    onDismiss()
+                                    onTurnScreenOff()
+                                },
+                                modifier = Modifier.weight(1.2f),
+                            )
+                            DiagActionButton(
+                                label = "Изображение",
+                                onClick = {
+                                    onDismiss()
+                                    onOpenDisplaySettings()
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
+                            DiagActionButton(
+                                label = "Аудио Vidda",
+                                onClick = {
+                                    onDismiss()
+                                    onOpenSoundSettings()
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
                     }
 
-                    // Actions row 1: Screen off + Display + Sound
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        DiagActionButton(
-                            label = "Экран выкл (звук)",
-                            onClick = {
-                                onDismiss()
-                                onTurnScreenOff()
-                            },
-                            modifier = Modifier.weight(1.2f),
-                        )
-                        DiagActionButton(
-                            label = "Изображение",
-                            onClick = {
-                                onDismiss()
-                                onOpenDisplaySettings()
-                            },
-                            modifier = Modifier.weight(1f),
-                        )
-                        DiagActionButton(
-                            label = "Аудио Vidda",
-                            onClick = {
-                                onDismiss()
-                                onOpenSoundSettings()
-                            },
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-
-                    // Actions row 2: Clear Cache + Restore HDMI
+                    // Actions row 2: Clear Cache + Restore HDMI / Projector Settings
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.fillMaxWidth(),
@@ -316,9 +339,11 @@ fun DiagnosticsOverlay(
                                 onClearCaches()
                                 refreshTick++
                             },
-                            modifier = Modifier.weight(1.3f),
+                            modifier = Modifier
+                                .weight(1.3f)
+                                .then(if (!isViddaDevice) Modifier.focusRequester(firstFocus) else Modifier),
                         )
-                        if (hiddenInputsCount > 0) {
+                        if (isViddaDevice && hiddenInputsCount > 0) {
                             DiagActionButton(
                                 label = "Вернуть HDMI ($hiddenInputsCount)",
                                 onClick = {
@@ -327,31 +352,56 @@ fun DiagnosticsOverlay(
                                 },
                                 modifier = Modifier.weight(1f),
                             )
+                        } else if (!isViddaDevice) {
+                            DiagActionButton(
+                                label = "Настройки $platformName",
+                                onClick = {
+                                    onDismiss()
+                                    onOpenProjectorSettings()
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
                         }
                     }
 
-                    // Actions row 3: Sleep + Reboot
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        DiagActionButton(
-                            label = "Усыпить проектор",
-                            onClick = {
-                                onDismiss()
-                                onSleepProjector()
-                            },
-                            modifier = Modifier.weight(1f),
-                        )
-                        DiagActionButton(
-                            label = "Перезагрузить проектор",
-                            danger = true,
-                            onClick = {
-                                onDismiss()
-                                onRebootProjector()
-                            },
-                            modifier = Modifier.weight(1f),
-                        )
+                    if (isViddaDevice) {
+                        // Actions row 3: Sleep + Reboot (via local ADB)
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            DiagActionButton(
+                                label = "Усыпить проектор",
+                                onClick = {
+                                    onDismiss()
+                                    onSleepProjector()
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
+                            DiagActionButton(
+                                label = "Перезагрузить проектор",
+                                danger = true,
+                                onClick = {
+                                    onDismiss()
+                                    onRebootProjector()
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    } else if (!metrics.notificationListenerActive) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            DiagActionButton(
+                                label = "Доступ к медиа-сессиям (Now Playing)",
+                                onClick = {
+                                    onDismiss()
+                                    onOpenNotificationSettings()
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
                     }
                 }
             }

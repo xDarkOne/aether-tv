@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import androidx.core.content.FileProvider
+import dev.xdark.aethertv.platform.DevicePlatform
 import dev.xdark.aethertv.vidda.LocalAdbClient
 import java.io.File
 import java.io.FileOutputStream
@@ -42,6 +43,7 @@ sealed interface VoiceApkInstallState {
  */
 object VoiceServiceInstaller {
     const val VOICE_SERVICE_PKG = "org.vidda.googlevoicesearch"
+    const val KATNISS_PKG = "com.google.android.katniss"
     const val KATNISS_RECOGNITION_SERVICE =
         "com.google.android.katniss.search.serviceapi.KatnissRecognitionService"
     const val KATNISS_VOICE_ACTIVITY =
@@ -57,14 +59,21 @@ object VoiceServiceInstaller {
 
     private val busy = java.util.concurrent.atomic.AtomicBoolean(false)
 
-    fun recognitionComponent(): ComponentName =
-        ComponentName(VOICE_SERVICE_PKG, KATNISS_RECOGNITION_SERVICE)
+    fun onlineServicePackage(context: Context): String =
+        if (DevicePlatform.isVidda(context)) VOICE_SERVICE_PKG else KATNISS_PKG
+
+    fun recognitionComponent(context: Context? = null): ComponentName =
+        ComponentName(
+            if (context != null) onlineServicePackage(context) else VOICE_SERVICE_PKG,
+            KATNISS_RECOGNITION_SERVICE,
+        )
 
     fun checkStatus(context: Context): VoiceServiceStatus {
+        val pkg = onlineServicePackage(context)
         val pm = context.packageManager
-        val pkgInfo = runCatching { pm.getPackageInfo(VOICE_SERVICE_PKG, 0) }.getOrNull()
+        val pkgInfo = runCatching { pm.getPackageInfo(pkg, 0) }.getOrNull()
             ?: return VoiceServiceStatus(installed = false, hasRecordAudio = false, versionName = null)
-        val granted = pm.checkPermission(Manifest.permission.RECORD_AUDIO, VOICE_SERVICE_PKG) ==
+        val granted = pm.checkPermission(Manifest.permission.RECORD_AUDIO, pkg) ==
             PackageManager.PERMISSION_GRANTED
         return VoiceServiceStatus(
             installed = true,
@@ -76,11 +85,12 @@ object VoiceServiceInstaller {
     fun isReadyForOnlineRecognition(context: Context): Boolean {
         val st = checkStatus(context)
         if (!st.installed || !st.hasRecordAudio) return false
-        val svcIntent = Intent("android.speech.RecognitionService").setComponent(recognitionComponent())
+        val svcIntent = Intent("android.speech.RecognitionService").setComponent(recognitionComponent(context))
         return runCatching { context.packageManager.resolveService(svcIntent, 0) != null }.getOrDefault(false)
     }
 
     suspend fun grantAudioPermissionViaAdb(context: Context): Boolean = withContext(Dispatchers.IO) {
+        if (!DevicePlatform.isVidda(context)) return@withContext false
         val adb = LocalAdbClient(context.applicationContext)
         adb.grantPermission(VOICE_SERVICE_PKG, Manifest.permission.RECORD_AUDIO)
     }
@@ -140,34 +150,36 @@ object VoiceServiceInstaller {
             }
 
             _installState.value = VoiceApkInstallState.Installing
-            // Path A: 1-click hands-free install via local ADB (also auto-grants RECORD_AUDIO!)
-            val adb = LocalAdbClient(appCtx)
-            val extDir = appCtx.getExternalFilesDir(null)
-            val adbReadableApk = if (extDir != null) {
-                val dst = File(extDir, "vidda_voice_service.apk")
-                val okCopy = runCatching {
-                    apkFile.copyTo(dst, overwrite = true)
-                    dst.length() == apkFile.length()
-                }.getOrDefault(false)
-                if (okCopy) dst else {
-                    runCatching { dst.delete() }
+            // Path A (Vidda only): 1-click hands-free install via local ADB (also auto-grants RECORD_AUDIO!)
+            if (DevicePlatform.isVidda(appCtx)) {
+                val adb = LocalAdbClient(appCtx)
+                val extDir = appCtx.getExternalFilesDir(null)
+                val adbReadableApk = if (extDir != null) {
+                    val dst = File(extDir, "vidda_voice_service.apk")
+                    val okCopy = runCatching {
+                        apkFile.copyTo(dst, overwrite = true)
+                        dst.length() == apkFile.length()
+                    }.getOrDefault(false)
+                    if (okCopy) dst else {
+                        runCatching { dst.delete() }
+                        null
+                    }
+                } else {
                     null
                 }
-            } else {
-                null
-            }
-            val adbInstalled = if (adbReadableApk != null && adbReadableApk.isFile) {
-                adb.installApk(adbReadableApk.absolutePath).also {
-                    runCatching { adbReadableApk.delete() }
+                val adbInstalled = if (adbReadableApk != null && adbReadableApk.isFile) {
+                    adb.installApk(adbReadableApk.absolutePath).also {
+                        runCatching { adbReadableApk.delete() }
+                    }
+                } else {
+                    false
                 }
-            } else {
-                false
-            }
-            if (adbInstalled) {
-                adb.grantPermission(VOICE_SERVICE_PKG, Manifest.permission.RECORD_AUDIO)
-                apkFile.delete()
-                _installState.value = VoiceApkInstallState.Done("Vidda Voice Service установлен ✓")
-                return@withContext true
+                if (adbInstalled) {
+                    adb.grantPermission(VOICE_SERVICE_PKG, Manifest.permission.RECORD_AUDIO)
+                    apkFile.delete()
+                    _installState.value = VoiceApkInstallState.Done("Vidda Voice Service установлен ✓")
+                    return@withContext true
+                }
             }
 
             // Path B: Fallback to Android PackageInstaller UI via FileProvider
