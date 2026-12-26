@@ -782,8 +782,9 @@ class AetherAccessibilityService : AccessibilityService() {
 
     /**
      * JMGO N5S Bluetooth remote uses hardware Push-To-Talk (PTT): the remote mic only streams PCM
-     * while key 609 is physically held down. Start recognition immediately on ACTION_DOWN so the
-     * first syllable isn't lost, and finalize shortly after ACTION_UP once held >= 650 ms.
+     * while key 609 is physically held down. Always launch/restart recognition on ACTION_DOWN so
+     * repeat presses never talk into a finished/stuck session, and notify release on ACTION_UP
+     * (without calling Katniss's broken stopListening()).
      */
     private fun handleJmgoMicKey(event: KeyEvent) {
         when (event.action) {
@@ -791,13 +792,9 @@ class AetherAccessibilityService : AccessibilityService() {
                 if (event.repeatCount == 0) {
                     handler.removeCallbacks(jmgoMicStopRunnable)
                     jmgoMicDownAtMs = SystemClock.elapsedRealtime()
-                    val stillListening = voiceListeningActive &&
-                        (SystemClock.elapsedRealtime() - voiceListeningUpdatedAt) < 20_000L
-                    if (!stillListening) {
-                        val action = if (micShortAction != RemoteAction.NONE) micShortAction else micLongAction
-                        if (action != RemoteAction.NONE) {
-                            executeRemoteAction(action)
-                        }
+                    val action = if (micShortAction != RemoteAction.NONE) micShortAction else micLongAction
+                    if (action != RemoteAction.NONE) {
+                        executeRemoteAction(action)
                     }
                 }
             }
@@ -1261,8 +1258,8 @@ class AetherAccessibilityService : AccessibilityService() {
         private const val KEYCODE_JMGO_VOICE = 609
         private const val DOUBLE_PRESS_MS = 320L
         private const val LONG_PRESS_MS = 480L
-        private const val JMGO_PTT_MIN_HOLD_MS = 650L
-        private const val JMGO_PTT_TAIL_MS = 250L
+        private const val JMGO_PTT_MIN_HOLD_MS = 450L
+        private const val JMGO_PTT_TAIL_MS = 100L
 
         @Volatile
         var isRunning: Boolean = false

@@ -21,6 +21,7 @@ import android.os.SystemClock
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
@@ -50,13 +51,25 @@ class VoiceOverlayActivity : Activity(), RecognitionListener {
 
     private var onlineRecognizer: SpeechRecognizer? = null
     private var offlineEngine: OfflineSpeechEngine? = null
+    private var currentEngineMode: VoiceEngineMode = VoiceEngineMode.AUTO
     private var usingOffline = false
     private var alreadyFellBackToOffline = false
+    private var pttReleaseHandled = false
     private var awaitingPermission = false
     private var finished = false
     private var lastPartial = ""
     private var startedAtMs = 0L
     private var backInvokedCallback: OnBackInvokedCallback? = null
+
+    private val postReleaseWatchdog = Runnable {
+        if (finished || usingOffline) return@Runnable
+        Log.w(TAG, "Online recognition timed out after PTT release (lastPartial='${lastPartial}')")
+        if (lastPartial.isNotBlank()) {
+            handleFinalRecognition(listOf(lastPartial))
+        } else {
+            showErrorAndClose("Речь не распознана — попробуйте ещё раз")
+        }
+    }
 
     private lateinit var siriOrb: SiriOrbView
     private lateinit var headerTitleText: TextView
@@ -67,7 +80,7 @@ class VoiceOverlayActivity : Activity(), RecognitionListener {
     private val stopListeningReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action == RemoteBridge.ACTION_VOICE_STOP_LISTENING) {
-                stopEarly()
+                onPttReleased()
             }
         }
     }
@@ -100,6 +113,7 @@ class VoiceOverlayActivity : Activity(), RecognitionListener {
         finished = false
         usingOffline = false
         alreadyFellBackToOffline = false
+        pttReleaseHandled = false
         awaitingPermission = false
         lastPartial = ""
         handleIncomingIntent(intent)
@@ -148,7 +162,22 @@ class VoiceOverlayActivity : Activity(), RecognitionListener {
                 stopEarly()
                 true
             }
-            KEYCODE_JMGO_VOICE -> true
+            KEYCODE_JMGO_VOICE -> {
+                // If user presses Mic again while overlay is already processing/stuck, restart cleanly
+                if (event.repeatCount == 0 && pttReleaseHandled) {
+                    handler.removeCallbacksAndMessages(null)
+                    teardownRecognizers()
+                    finished = false
+                    usingOffline = false
+                    alreadyFellBackToOffline = false
+                    pttReleaseHandled = false
+                    lastPartial = ""
+                    startedAtMs = SystemClock.elapsedRealtime()
+                    RemoteBridge.sendVoiceListeningState(this, true)
+                    startRecognition()
+                }
+                true
+            }
             else -> super.onKeyDown(keyCode, event)
         }
     }
@@ -156,8 +185,8 @@ class VoiceOverlayActivity : Activity(), RecognitionListener {
     override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
         if (DevicePlatform.isJmgo(this) && keyCode == KEYCODE_JMGO_VOICE) {
             val elapsed = SystemClock.elapsedRealtime() - startedAtMs
-            if (elapsed >= 650L) {
-                handler.postDelayed({ stopEarly() }, 250L)
+            if (elapsed >= 450L) {
+                onPttReleased()
             }
             return true
         }
@@ -203,16 +232,15 @@ class VoiceOverlayActivity : Activity(), RecognitionListener {
             return
         }
         val prefs = VoiceAppRouter.readVoicePrefs(this)
+        currentEngineMode = prefs.engineMode
         val onlineAvailable = VoiceServiceInstaller.isReadyForOnlineRecognition(this) && isNetworkOnline()
         val offlineAvailable = VoskModelStore.isInstalled(this)
+        Log.i(TAG, "startRecognition mode=${prefs.engineMode} online=$onlineAvailable offline=$offlineAvailable")
 
         when (prefs.engineMode) {
             VoiceEngineMode.ONLINE -> {
                 if (onlineAvailable) {
                     startOnline()
-                } else if (offlineAvailable) {
-                    showFallbackBanner("Google Voice недоступен → Vosk")
-                    startOffline()
                 } else {
                     showUnavailableError()
                 }
@@ -280,6 +308,7 @@ class VoiceOverlayActivity : Activity(), RecognitionListener {
     }
 
     private fun tryFallbackToOffline(): Boolean {
+        if (currentEngineMode != VoiceEngineMode.AUTO) return false
         if (usingOffline || alreadyFellBackToOffline) return false
         if (!VoskModelStore.isInstalled(this)) return false
         alreadyFellBackToOffline = true
@@ -288,21 +317,62 @@ class VoiceOverlayActivity : Activity(), RecognitionListener {
         return true
     }
 
+    /**
+     * Called when JMGO hardware Push-To-Talk Mic button is released.
+     *
+     * CRITICAL Katniss quirk (`com.google.android.katniss` 2.2.0.FTV.DK):
+     * `KatnissRecognitionService.onStopListening()` immediately sets `this.callback = null`,
+     * silently dropping Google's final result and never invoking `onResults`/`onError`!
+     * Because the JMGO BT remote stops streaming PCM on release, Google's own endpointer
+     * detects silence and delivers `onResults` cleanly — we only arm a safety watchdog here.
+     */
+    private fun onPttReleased() {
+        if (finished || pttReleaseHandled) return
+        pttReleaseHandled = true
+        if (usingOffline) {
+            handler.postDelayed({ offlineEngine?.stopListening() }, 250L)
+            return
+        }
+        siriOrb.setState(SiriOrbView.OrbState.WORKING)
+        if (lastPartial.isBlank()) {
+            titleText.text = "Обработка…"
+        }
+        handler.removeCallbacks(postReleaseWatchdog)
+        handler.postDelayed(postReleaseWatchdog, POST_RELEASE_WATCHDOG_MS)
+    }
+
     private fun stopEarly() {
         if (finished) return
         if (usingOffline) {
             offlineEngine?.stopListening()
-        } else {
+            return
+        }
+        if (lastPartial.isNotBlank()) {
+            handleFinalRecognition(listOf(lastPartial))
+            return
+        }
+        // On non-Vidda (Katniss), never call stopListening() which nulls Katniss's callback.
+        if (DevicePlatform.isVidda(this)) {
             runCatching { onlineRecognizer?.stopListening() }
+        } else {
+            onPttReleased()
         }
     }
 
     private fun teardownRecognizers() {
-        runCatching {
-            onlineRecognizer?.cancel()
-            onlineRecognizer?.destroy()
-        }
+        handler.removeCallbacks(postReleaseWatchdog)
+        val sr = onlineRecognizer
         onlineRecognizer = null
+        if (sr != null) {
+            runCatching { sr.cancel() }
+            // Give IPC onCancel time to reach KatnissRecognitionService (sets callback=null and
+            // stops its 100ms rmsChanged loop) before unbinding via destroy().
+            // Use a dedicated Looper handler so onDestroy()'s handler.removeCallbacksAndMessages(null)
+            // cannot cancel the deferred destroy().
+            Handler(Looper.getMainLooper()).postDelayed({
+                runCatching { sr.destroy() }
+            }, 250L)
+        }
         runCatching { offlineEngine?.cancel() }
         offlineEngine = null
     }
@@ -337,24 +407,33 @@ class VoiceOverlayActivity : Activity(), RecognitionListener {
 
     override fun onPartialResults(partialResults: Bundle?) {
         if (finished) return
-        val first = partialResults
+        val parts = partialResults
             ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-            ?.firstOrNull()
-            ?.trim()
             .orEmpty()
-        if (first.isNotBlank()) {
-            lastPartial = first
-            titleText.text = "«$first»"
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+        // Katniss emits [stableText, unstableTail]; join them so live speech appears immediately
+        val combined = when {
+            parts.isEmpty() -> ""
+            !usingOffline && parts.size == 2 && !parts[0].equals(parts[1], ignoreCase = true) ->
+                "${parts[0]} ${parts[1]}".trim()
+            else -> parts[0]
+        }
+        if (combined.isNotBlank()) {
+            lastPartial = combined
+            titleText.text = "«$combined»"
         }
     }
 
     override fun onResults(results: Bundle?) {
         if (finished) return
+        handler.removeCallbacks(postReleaseWatchdog)
         val list = results
             ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
             .orEmpty()
             .map { it.trim() }
             .filter { it.isNotBlank() }
+        Log.i(TAG, "onResults(offline=$usingOffline) -> $list")
 
         if (list.isEmpty()) {
             if (lastPartial.isNotBlank()) {
@@ -369,6 +448,8 @@ class VoiceOverlayActivity : Activity(), RecognitionListener {
 
     override fun onError(error: Int) {
         if (finished) return
+        handler.removeCallbacks(postReleaseWatchdog)
+        Log.w(TAG, "onError(offline=$usingOffline, mode=$currentEngineMode) code=$error lastPartial='$lastPartial'")
         if (lastPartial.isNotBlank() &&
             (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
         ) {
@@ -376,15 +457,12 @@ class VoiceOverlayActivity : Activity(), RecognitionListener {
             return
         }
 
-        val isServiceOrNetErr = error == SpeechRecognizer.ERROR_NETWORK ||
+        // Only auto-fallback to offline Vosk on actual network/server outages in AUTO mode
+        val isNetOutage = error == SpeechRecognizer.ERROR_NETWORK ||
             error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT ||
-            error == SpeechRecognizer.ERROR_SERVER ||
-            error == SpeechRecognizer.ERROR_CLIENT ||
-            error == SpeechRecognizer.ERROR_AUDIO ||
-            error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ||
-            error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY
+            error == SpeechRecognizer.ERROR_SERVER
 
-        if (isServiceOrNetErr && tryFallbackToOffline()) {
+        if (isNetOutage && tryFallbackToOffline()) {
             return
         }
 
@@ -392,7 +470,7 @@ class VoiceOverlayActivity : Activity(), RecognitionListener {
             SpeechRecognizer.ERROR_NO_MATCH -> "Речь не распознана"
             SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Микрофон не услышал голос"
             SpeechRecognizer.ERROR_NETWORK,
-            SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Нет сети для Google Voice (скачайте Vosk)"
+            SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Нет сети для Google Voice"
             SpeechRecognizer.ERROR_AUDIO -> "Микрофон занят или недоступен"
             SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Нет разрешения микрофона"
             else -> "Ошибка распознавания ($error)"
@@ -681,8 +759,10 @@ class VoiceOverlayActivity : Activity(), RecognitionListener {
     ).toInt()
 
     companion object {
+        private const val TAG = "AetherVoice"
         private const val REQ_RECORD_AUDIO = 4109
         private const val KEYCODE_JMGO_VOICE = 609
+        private const val POST_RELEASE_WATCHDOG_MS = 4_500L
         const val MODE_COMMAND = "command"
         const val MODE_IN_APP = "in_app"
         const val MODE_DICTATE = "dictate"
