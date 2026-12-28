@@ -1,16 +1,7 @@
 package dev.xdark.aethertv.ui.components
 
 import android.view.KeyEvent as AndroidKeyEvent
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusGroup
@@ -42,16 +33,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.text.font.FontWeight
@@ -75,6 +68,15 @@ import dev.xdark.aethertv.ui.theme.TvOsTypography
 import kotlinx.coroutines.delay
 
 private enum class CcPage { MAIN, HDMI, SETTINGS }
+
+private val CcDrawerBgColor = Color(0xE6141D2B)
+private val CcDrawerRimColor = Color(0x55FFFFFF)
+private val CcBentoRestingColor = Color(0xCC212B3B)
+private val CcBentoActiveColor = Color(0xD8245084)
+private val CcBentoFocusedColor = Color(0xFFF2F5FA)
+private val CcBentoRimColor = Color(0x45FFFFFF)
+private val CcSettingsRowShape = RoundedCornerShape(18.dp)
+private val CcHdmiRowShape = RoundedCornerShape(20.dp)
 
 /**
  * Authentic boxless floating Bento Control Center matching tvOS 26/27 (reference screenshot 6),
@@ -218,22 +220,11 @@ fun ControlCenterOverlay(
         }
     }
 
-    AnimatedVisibility(
-        visible = visible,
-        enter = fadeIn(tween(200)),
-        exit = fadeOut(tween(160)),
-    ) {
-        val drawerScrim = remember {
-            Brush.horizontalGradient(
-                0.0f to Color(0x7806080E),
-                0.48f to Color(0xB806080E),
-                1.0f to Color(0xEB05070D),
-            )
-        }
+    if (visible) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(drawerScrim)
+                .background(Color(0xB305070D))
                 .focusProperties {
                     onExit = {
                         if (visible) cancelFocusChange()
@@ -264,29 +255,24 @@ fun ControlCenterOverlay(
                 },
             contentAlignment = Alignment.TopEnd,
         ) {
-            AnimatedVisibility(
-                visible = visible,
-                enter = slideInHorizontally(
-                    initialOffsetX = { it / 3 },
-                    animationSpec = TvOsTokens.focusSpring(),
-                ) + fadeIn(tween(180)),
-                exit = slideOutHorizontally(
-                    targetOffsetX = { it / 3 },
-                    animationSpec = tween(170),
-                ) + fadeOut(tween(140)),
+            Box(
+                modifier = Modifier
+                    .padding(top = 18.dp, end = 22.dp, bottom = 18.dp)
+                    .width(if (page == CcPage.SETTINGS) 372.dp else 310.dp)
+                    .drawBehind {
+                        val r = 28.dp.toPx()
+                        val cr = CornerRadius(r, r)
+                        drawRoundRect(color = CcDrawerBgColor, cornerRadius = cr)
+                        val sw = 1.dp.toPx()
+                        drawRoundRect(
+                            color = CcDrawerRimColor,
+                            topLeft = Offset(sw / 2f, sw / 2f),
+                            size = Size(size.width - sw, size.height - sw),
+                            cornerRadius = CornerRadius((r - sw / 2f).coerceAtLeast(0f)),
+                            style = Stroke(width = sw),
+                        )
+                    },
             ) {
-                LiquidGlassPanel(
-                    shape = RoundedCornerShape(28.dp),
-                    blurredBackdrop = blurredBackdrop,
-                    rootWidthPx = rootWidthPx,
-                    rootHeightPx = rootHeightPx,
-                    darkTintAlpha = 0.84f,
-                    frostAlpha = 0.14f,
-                    borderWidth = 1.dp,
-                    modifier = Modifier
-                        .padding(top = 18.dp, end = 22.dp, bottom = 18.dp)
-                        .width(if (page == CcPage.SETTINGS) 372.dp else 310.dp),
-                ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -353,16 +339,7 @@ fun ControlCenterOverlay(
 
                     Spacer(modifier = Modifier.height(14.dp))
 
-                    AnimatedContent(
-                        targetState = page,
-                        transitionSpec = {
-                            val dir = if (targetState.ordinal >= initialState.ordinal) 1 else -1
-                            (slideInHorizontally(tween(190)) { it / 4 * dir } + fadeIn(tween(180))) togetherWith
-                                (slideOutHorizontally(tween(140)) { -it / 4 * dir } + fadeOut(tween(120)))
-                        },
-                        label = "ccPageSwitch",
-                    ) { activePage ->
-                        when (activePage) {
+                    when (page) {
                             CcPage.MAIN -> {
                                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                     // Bento Top Block: Tall Left Screensaver/Weather square + 2 Right Stacked Pills
@@ -1374,11 +1351,9 @@ fun ControlCenterOverlay(
                             }
                         }
                     }
-                    }
                 }
             }
         }
-    }
 }
 
 @Composable
@@ -1393,7 +1368,9 @@ private fun SettingsGlassRow(
     modifier: Modifier = Modifier,
 ) {
     BentoGlassButton(
-        shape = RoundedCornerShape(18.dp),
+        shape = CcSettingsRowShape,
+        cornerRadius = 18.dp,
+        animateScale = false,
         blurredBackdrop = blurredBackdrop,
         rootWidthPx = rootWidthPx,
         rootHeightPx = rootHeightPx,
@@ -1459,9 +1436,9 @@ private fun HeaderTabButton(
 ) {
     var focused by remember { mutableStateOf(false) }
     var sawDown by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
+    val scaleState = animateFloatAsState(
         targetValue = if (focused) 1.16f else 1.0f,
-        animationSpec = TvOsTokens.focusSpring(),
+        animationSpec = TvOsTokens.focusTween(focused),
         label = "tabScale",
     )
     val active = focused || highlighted
@@ -1471,13 +1448,13 @@ private fun HeaderTabButton(
         modifier = Modifier
             .size(30.dp)
             .graphicsLayer {
+                val scale = scaleState.value
                 scaleX = scale
                 scaleY = scale
             }
-            .clip(CircleShape)
             .then(
-                if (active) Modifier.background(TvOsTokens.FocusedPorcelainBrush)
-                else Modifier.background(Color(0x2EFFFFFF)),
+                if (active) Modifier.background(TvOsTokens.FocusedPorcelainBrush, CircleShape)
+                else Modifier.background(Color(0x2EFFFFFF), CircleShape),
             )
             .border(
                 width = if (focused) 1.5.dp else 0.75.dp,
@@ -1535,6 +1512,7 @@ private fun BentoCircleButton(
 ) {
     BentoGlassButton(
         shape = CircleShape,
+        cornerRadius = 28.dp,
         blurredBackdrop = blurredBackdrop,
         rootWidthPx = rootWidthPx,
         rootHeightPx = rootHeightPx,
@@ -1558,6 +1536,8 @@ private fun BentoGlassButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     active: Boolean = false,
+    cornerRadius: androidx.compose.ui.unit.Dp = 24.dp,
+    animateScale: Boolean = true,
     onLongPress: (() -> Unit)? = null,
     content: @Composable (fg: Color, subFg: Color) -> Unit,
 ) {
@@ -1577,21 +1557,49 @@ private fun BentoGlassButton(
         }
     }
 
-    val scaleState = animateFloatAsState(
-        targetValue = if (focused) 1.05f else 1.0f,
-        animationSpec = TvOsTokens.focusTween(focused),
-        label = "bentoScale",
-    )
+    val scaleState = if (animateScale) {
+        animateFloatAsState(
+            targetValue = if (focused) 1.04f else 1.0f,
+            animationSpec = TvOsTokens.focusTween(focused),
+            label = "bentoScale",
+        )
+    } else {
+        null
+    }
     // Instant color switch eliminates 10x per-frame Compose recompositions on TV GPU
     val fg = if (focused) TvOsColors.FocusedInk else TvOsColors.TextPrimary
     val subFg = if (focused) TvOsColors.FocusedSubInk else TvOsColors.TextSecondary
 
     Box(
         modifier = modifier
-            .graphicsLayer {
-                val s = scaleState.value
-                scaleX = s
-                scaleY = s
+            .then(
+                if (scaleState != null) {
+                    Modifier.graphicsLayer {
+                        val s = scaleState.value
+                        scaleX = s
+                        scaleY = s
+                    }
+                } else {
+                    Modifier
+                },
+            )
+            .drawBehind {
+                val r = cornerRadius.toPx().coerceAtMost(minOf(size.width, size.height) / 2f)
+                val cr = CornerRadius(r, r)
+                val fill = when {
+                    focused -> CcBentoFocusedColor
+                    active -> CcBentoActiveColor
+                    else -> CcBentoRestingColor
+                }
+                drawRoundRect(color = fill, cornerRadius = cr)
+                val sw = (if (focused) 1.2.dp else 1.dp).toPx()
+                drawRoundRect(
+                    color = if (focused) Color.White else CcBentoRimColor,
+                    topLeft = Offset(sw / 2f, sw / 2f),
+                    size = Size(size.width - sw, size.height - sw),
+                    cornerRadius = CornerRadius((r - sw / 2f).coerceAtLeast(0f)),
+                    style = Stroke(width = sw),
+                )
             }
             .onFocusChanged {
                 focused = it.isFocused
@@ -1628,34 +1636,6 @@ private fun BentoGlassButton(
             }
             .focusable(),
     ) {
-        // Stable LiquidGlassPanel stays mounted (zero subtree teardown on focus move; zero expensive RenderNode shadow)
-        LiquidGlassPanel(
-            shape = shape,
-            blurredBackdrop = blurredBackdrop,
-            rootWidthPx = rootWidthPx,
-            rootHeightPx = rootHeightPx,
-            darkTintAlpha = if (active) 0.25f else 0.48f,
-            frostAlpha = if (active) 0.22f else 0.16f,
-            borderWidth = 1.dp,
-            modifier = Modifier.matchParentSize(),
-        )
-        if (focused) {
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .clip(shape)
-                    .background(TvOsTokens.FocusedPorcelainBrush)
-                    .border(1.2.dp, Color.White, shape),
-            )
-        } else if (active) {
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .clip(shape)
-                    .background(TvOsColors.AccentBlue.copy(alpha = 0.34f)),
-            )
-        }
-
         content(fg, subFg)
     }
 }
@@ -1683,7 +1663,9 @@ private fun HdmiGlassRow(
     }
 
     BentoGlassButton(
-        shape = RoundedCornerShape(20.dp),
+        shape = CcHdmiRowShape,
+        cornerRadius = 20.dp,
+        animateScale = false,
         blurredBackdrop = blurredBackdrop,
         rootWidthPx = rootWidthPx,
         rootHeightPx = rootHeightPx,
@@ -1718,8 +1700,7 @@ private fun HdmiGlassRow(
             Box(
                 modifier = Modifier
                     .size(8.dp)
-                    .clip(CircleShape)
-                    .background(dotColor),
+                    .background(dotColor, CircleShape),
             )
         }
     }

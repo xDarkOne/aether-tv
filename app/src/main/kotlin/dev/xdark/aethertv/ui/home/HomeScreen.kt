@@ -467,12 +467,12 @@ fun HomeScreen(
                 focusedAccentColor = state.focusedAccentColor,
                 focusedInDock = state.focusedInDock,
                 isScrolledIntoGrid = isScrolledIntoGrid,
-                dimForOverlay = state.hasAnyModalOpen,
+                dimForOverlay = state.hasAnyModalOpen && !state.isControlCenterOpen,
                 aerialVideoUri = if (state.isScreensaverOpen) null else state.activeAerialVideo.uri,
                 cinemaScene = if (state.isScreensaverOpen) null else state.activeCinemaScene,
                 onAdvanceCinemaScene = { viewModel.advanceCinemaScene(preferTrailer = state.focusedApp?.packageName == "top.rootu.lampa") },
                 suppressBrandHero = activeTopShelf != null,
-                pauseVideo = activeTopShelf != null,
+                pauseVideo = activeTopShelf != null || state.hasAnyModalOpen,
             )
 
             // 1b. Full-bleed Movie/Show Hero Backdrop when live Top Shelf is active
