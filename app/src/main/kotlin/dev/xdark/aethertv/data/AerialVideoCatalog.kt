@@ -16,7 +16,8 @@ data class AerialVideo(
 
 /**
  * Curated live-verified Apple TV Aerial slow-motion streams (official Apple CDN a1.phobos.apple.com)
- * + local projector media scanner (supports user's own MP4/MKV/WEBM videos from Movies/Download/DCIM).
+ * + opt-in local screensaver scanner (only dedicated AetherTV/Aerials & Movies/AetherTV folders,
+ * never generic Movies/Download/DCIM so full-length films do not appear as background loops).
  */
 object AerialVideoCatalog {
 
@@ -111,29 +112,40 @@ object AerialVideoCatalog {
         return all.firstOrNull { it.id == id } ?: all.first()
     }
 
-    fun scanLocalVideos(): List<AerialVideo> {
-        val videoExts = setOf("mp4", "mkv", "mov", "webm")
-        val dirs = listOfNotNull(
-            runCatching { Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES) }.getOrNull(),
-            runCatching { Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS) }.getOrNull(),
-            runCatching { Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM) }.getOrNull(),
-        )
+    private val localVideoExts = setOf("mp4", "mkv", "mov", "webm")
+
+    fun defaultLocalDirs(): List<File> {
+        val extRoot = runCatching { Environment.getExternalStorageDirectory() }.getOrNull()
+        val moviesRoot = runCatching {
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
+        }.getOrNull()
+        return listOfNotNull(
+            extRoot?.let { File(it, "AetherTV/Aerials") },
+            moviesRoot?.let { File(it, "AetherTV") },
+        ).distinctBy { it.absolutePath }
+    }
+
+    fun scanLocalVideos(dirs: List<File> = defaultLocalDirs()): List<AerialVideo> {
         val found = mutableListOf<AerialVideo>()
+        val seenPaths = HashSet<String>()
         for (dir in dirs) {
             if (!dir.isDirectory) continue
-            val files = dir.listFiles().orEmpty()
+            val files = dir.listFiles().orEmpty().sortedBy { it.name.lowercase() }
             for (f in files) {
-                if (f.isFile && f.extension.lowercase() in videoExts && f.length() > 100_000L) {
-                    found += AerialVideo(
-                        id = "local:${f.absolutePath}",
-                        title = f.nameWithoutExtension,
-                        location = "Локальное видео · ${dir.name}",
-                        collection = "Свои видео",
-                        uri = f.toURI().toString(),
-                        isLocal = true,
-                    )
-                    if (found.size >= 12) return found
-                }
+                if (!f.isFile || f.isHidden || f.name.startsWith(".")) continue
+                if (f.extension.lowercase() !in localVideoExts) continue
+                if (f.length() <= 100_000L) continue
+                val canonical = runCatching { f.canonicalPath }.getOrElse { f.absolutePath }
+                if (!seenPaths.add(canonical)) continue
+                found += AerialVideo(
+                    id = "local:${f.absolutePath}",
+                    title = f.nameWithoutExtension,
+                    location = "Локальная заставка · ${dir.name}",
+                    collection = "Свои видео",
+                    uri = f.toURI().toString(),
+                    isLocal = true,
+                )
+                if (found.size >= 12) return found
             }
         }
         return found

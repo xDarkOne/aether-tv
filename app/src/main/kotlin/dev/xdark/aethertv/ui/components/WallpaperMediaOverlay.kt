@@ -138,7 +138,7 @@ fun AerialPickerOverlay(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Просмотренные ролики кэшируются локально (до 260 МБ) для мгновенного старта",
+                        text = "Кэш роликов до 260 МБ · Свои заставки: AetherTV/Aerials или Movies/AetherTV",
                         color = TvOsColors.TextSecondary,
                         style = TvOsTypography.CardLabel.copy(fontSize = 11.sp),
                     )
