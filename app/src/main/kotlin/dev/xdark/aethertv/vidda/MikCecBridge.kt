@@ -10,6 +10,7 @@ import androidx.annotation.Keep
 @Keep
 object MikCecBridge {
     private const val LA_AUDIO_SYSTEM = 0x05
+    private const val OP_STANDBY = 0x36
     private const val OP_GIVE_AUDIO_STATUS = 0x71
 
     private val loaded: Boolean by lazy {
@@ -30,6 +31,14 @@ object MikCecBridge {
         if (!loaded) return false
         return runCatching {
             nativeSendMsg(LA_AUDIO_SYSTEM, OP_GIVE_AUDIO_STATUS) >= 0
+        }.getOrDefault(false)
+    }
+
+    /** Sends CEC <Standby> (0x36) from TV (LA 0) to Audio System (LA 5). */
+    fun sendStandbyToAudioSystem(): Boolean {
+        if (!loaded) return false
+        return runCatching {
+            nativeSendMsg(LA_AUDIO_SYSTEM, OP_STANDBY) >= 0
         }.getOrDefault(false)
     }
 }

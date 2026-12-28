@@ -17,6 +17,8 @@ import dev.xdark.aethertv.data.AppRepository
 import dev.xdark.aethertv.data.AppUpdateState
 import dev.xdark.aethertv.data.AppUpdater
 import dev.xdark.aethertv.data.BingWallpaper
+import dev.xdark.aethertv.data.CinemaScene
+import dev.xdark.aethertv.data.CinemaSceneRepository
 import dev.xdark.aethertv.data.PhotoGalleryItem
 import dev.xdark.aethertv.data.PrefsStore
 import java.io.File
@@ -42,6 +44,7 @@ import dev.xdark.aethertv.model.WallpaperPreset
 import dev.xdark.aethertv.model.WeatherInfo
 import dev.xdark.aethertv.platform.DevicePlatform
 import dev.xdark.aethertv.platform.JmgoAccessibilityController
+import dev.xdark.aethertv.platform.JmgoVoiceAssistantGuard
 import dev.xdark.aethertv.platform.ProjectorPlatform
 import dev.xdark.aethertv.ui.components.AllAppsMode
 import androidx.core.content.ContextCompat
@@ -115,6 +118,7 @@ data class LauncherUiState(
     val useAerialVideoScreensaver: Boolean = true,
     val activeAerialVideo: AerialVideo = AerialVideoCatalog.appleAerials.first(),
     val allAerialVideos: List<AerialVideo> = AerialVideoCatalog.appleAerials,
+    val activeCinemaScene: CinemaScene? = null,
     val aerialAutoRotateMinutes: Int = 0,
     val photoGallery: List<PhotoGalleryItem> = emptyList(),
     val selectedBingPhotoIndex: Int = 0,
@@ -134,6 +138,7 @@ data class LauncherUiState(
     val cecVolumeOsdEnabled: Boolean = true,
     val thermalHudEnabled: Boolean = false,
     val thermalHudPosition: ThermalHudPosition = ThermalHudPosition.TOP_CENTER,
+    val jmgoSettingsTranslateEnabled: Boolean = true,
     val useInlineKeyboard: Boolean = false,
     val isAetherSystemImeActive: Boolean = false,
     val autoSleepMinutes: Int = 0,
@@ -207,6 +212,7 @@ data class LauncherUiState(
     val activeWallpaperCaption: String
         get() = when {
             wallpaperPreset == WallpaperPreset.AERIAL_VIDEO -> "${activeAerialVideo.title} · ${activeAerialVideo.location}"
+            wallpaperPreset == WallpaperPreset.CINEMA_SCENES && activeCinemaScene != null -> activeCinemaScene.title
             wallpaperPreset == WallpaperPreset.AERIAL_BING && bingWallpaper != null -> bingWallpaper.caption
             else -> wallpaperPreset.subtitle
         }
@@ -347,6 +353,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private val appRepo = AppRepository(application)
     private val prefsStore = PrefsStore(application)
     private val wallpaperRepo = WallpaperRepository(application)
+    private val cinemaSceneRepo = CinemaSceneRepository(application)
     private val weatherRepo = WeatherRepository()
     private val localAdb = LocalAdbClient(application)
     private val tvMediaRepo = TvMediaRepository(application, localAdb)
@@ -366,11 +373,13 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private var sleepTimerJob: Job? = null
     private var idleTimerJob: Job? = null
     private var toastJob: Job? = null
+    private var cinemaRotationJob: Job? = null
+    private var cinemaPrefetchJob: Job? = null
     private var lastUpdateCheckAtMs: Long = 0L
 
     private val ruLocale = Locale.Builder().setLanguage("ru").setRegion("RU").build()
     private val timeFormat = SimpleDateFormat("HH:mm", ruLocale)
-    private val shortDateFormat = SimpleDateFormat("EE, d MMM", ruLocale)
+    private val shortDateFormat = SimpleDateFormat("EE, d MMMM", ruLocale)
     private val fullDateFormat = SimpleDateFormat("EEEE, d MMMM", ruLocale)
 
     private val packageReceiver = object : BroadcastReceiver() {
@@ -510,7 +519,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 val now = Date()
                 val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
                 val nextTime = timeFormat.format(now)
-                val nextShortDate = shortDateFormat.format(now).replace(".", "")
+                val rawShortDate = shortDateFormat.format(now).replace(".", "")
+                val nextShortDate = rawShortDate.replaceFirstChar { it.titlecase(ruLocale) }
                 val nextFullDate = fullDateFormat.format(now)
                 val nextNight = hour >= 23 || hour < 7
                 val a11y = RemoteBridge.isAccessibilityEnabledInSystem(getApplication())
@@ -609,6 +619,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 if (gallery.isNotEmpty()) {
                     _state.update { it.copy(photoGallery = gallery) }
                 }
+            }
+            if (WallpaperPreset.byId(prefs.wallpaperId) == WallpaperPreset.CINEMA_SCENES) {
+                activateCinemaScenes(preferTrailer = false)
             }
         }
 
@@ -828,7 +841,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     /** Cleanly toggles AetherAccessibilityService ON or OFF without ever touching ViddaCecFix or JMGO Settings+. */
     fun toggleViddaRemote() {
         if (detectedPlatform == ProjectorPlatform.JMGO) {
-            val currentlyEnabled = _state.value.accessibilityActive || JmgoAccessibilityController.isEnabled(getApplication())
+            val appCtx = getApplication<Application>()
+            val currentlyEnabled = prefs.jmgoOverrideLauncher && JmgoAccessibilityController.isActuallyBound(appCtx)
             setJmgoDefaultLauncher(enabled = !currentlyEnabled)
             return
         }
@@ -855,9 +869,18 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             prefs = prefs.copy(jmgoOverrideLauncher = enabled)
             prefsStore.save(prefs)
             RemoteBridge.sendReloadPrefs(appCtx)
-            JmgoAccessibilityController.setEnabled(appCtx, enabled)
-            delay(500L)
-            val active = JmgoAccessibilityController.isEnabled(appCtx)
+            val active = if (enabled) {
+                AetherHealJob.schedulePeriodic(appCtx)
+                val bound = JmgoAccessibilityController.ensureBoundSuspend(appCtx, forceRebind = !JmgoAccessibilityController.isActuallyBound(appCtx))
+                JmgoVoiceAssistantGuard.syncSuppressionAsync(appCtx, suppress = true, force = true)
+                bound
+            } else {
+                AetherHealJob.cancelAll(appCtx)
+                JmgoAccessibilityController.setEnabled(appCtx, false)
+                JmgoVoiceAssistantGuard.syncSuppressionAsync(appCtx, suppress = false, force = true)
+                delay(500L)
+                JmgoAccessibilityController.isActuallyBound(appCtx)
+            }
             _state.update { it.copy(accessibilityActive = active) }
             if (enabled) {
                 if (active) {
@@ -1012,6 +1035,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 cecVolumeOsdEnabled = prefs.cecVolumeOsdEnabled,
                 thermalHudEnabled = prefs.thermalHudEnabled,
                 thermalHudPosition = ThermalHudPosition.byId(prefs.thermalHudPositionId),
+                jmgoSettingsTranslateEnabled = prefs.jmgoSettingsTranslateEnabled,
                 useInlineKeyboard = prefs.useInlineKeyboard,
                 autoSleepMinutes = prefs.autoSleepMinutes,
                 homeDoubleAction = RemoteAction.byId(prefs.homeDoubleActionId),
@@ -1034,7 +1058,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun onAppFocused(app: LauncherApp, inDock: Boolean) {
-        if (_state.value.focusedApp?.packageName != app.packageName || _state.value.focusedInDock != inDock) {
+        val prevPkg = _state.value.focusedApp?.packageName
+        if (prevPkg != app.packageName || _state.value.focusedInDock != inDock) {
             soundEngine.playFocusTick()
         }
         _state.update {
@@ -1043,6 +1068,13 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 focusedInDock = inDock,
                 focusedInTopShelf = false,
             )
+        }
+        // SHIELD behavior: when focusing Lampa in Cinema Scenes mode, switch to a cached trailer clip if available
+        if (inDock && prevPkg != app.packageName &&
+            _state.value.wallpaperPreset == WallpaperPreset.CINEMA_SCENES &&
+            app.packageName == "top.rootu.lampa"
+        ) {
+            advanceCinemaScene(preferTrailer = true)
         }
     }
 
@@ -1226,6 +1258,11 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         prefs = prefs.copy(wallpaperId = next.id)
         _state.update { it.copy(wallpaperPreset = next) }
         showToast("Обои: ${next.title}")
+        if (next == WallpaperPreset.CINEMA_SCENES) {
+            activateCinemaScenes(preferTrailer = _state.value.focusedApp?.packageName == "top.rootu.lampa")
+        } else {
+            stopCinemaRotation()
+        }
         viewModelScope.launch {
             prefsStore.save(prefs)
             if (next == WallpaperPreset.AERIAL_BING && _state.value.bingWallpaper == null) {
@@ -1234,6 +1271,64 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 }
             }
         }
+    }
+
+    fun advanceCinemaScene(preferTrailer: Boolean = false) {
+        viewModelScope.launch {
+            val next = cinemaSceneRepo.nextScene(preferTrailer = preferTrailer)
+            if (next != null) {
+                _state.update { it.copy(activeCinemaScene = next) }
+                scheduleNextCinemaTick(next)
+            }
+            ensureCinemaPrefetch(includeTrailers = true)
+        }
+    }
+
+    private fun activateCinemaScenes(preferTrailer: Boolean) {
+        viewModelScope.launch {
+            val initial = cinemaSceneRepo.loadInitialCachedScene(preferTrailer = preferTrailer)
+            if (initial != null) {
+                _state.update { it.copy(activeCinemaScene = initial) }
+                scheduleNextCinemaTick(initial)
+            }
+            ensureCinemaPrefetch(includeTrailers = true)
+        }
+    }
+
+    private fun ensureCinemaPrefetch(includeTrailers: Boolean) {
+        if (cinemaPrefetchJob?.isActive == true) return
+        cinemaPrefetchJob = viewModelScope.launch {
+            val added = cinemaSceneRepo.prefetchPool(includeTrailers = includeTrailers)
+            if (added > 0 && _state.value.wallpaperPreset == WallpaperPreset.CINEMA_SCENES && _state.value.activeCinemaScene == null) {
+                val first = cinemaSceneRepo.loadInitialCachedScene(
+                    preferTrailer = _state.value.focusedApp?.packageName == "top.rootu.lampa",
+                )
+                if (first != null) {
+                    _state.update { it.copy(activeCinemaScene = first) }
+                    scheduleNextCinemaTick(first)
+                }
+            }
+        }
+    }
+
+    private fun scheduleNextCinemaTick(current: CinemaScene) {
+        cinemaRotationJob?.cancel()
+        // Videos advance on playback end (with a 24s safety fallback); stills rotate smoothly every 14s
+        val delayMs = if (current.isVideo) 24_000L else 14_000L
+        cinemaRotationJob = viewModelScope.launch {
+            delay(delayMs)
+            val cur = _state.value
+            if (cur.wallpaperPreset == WallpaperPreset.CINEMA_SCENES && !cur.hasAnyModalOpen) {
+                advanceCinemaScene(preferTrailer = cur.focusedApp?.packageName == "top.rootu.lampa")
+            } else if (cur.wallpaperPreset == WallpaperPreset.CINEMA_SCENES) {
+                scheduleNextCinemaTick(current)
+            }
+        }
+    }
+
+    private fun stopCinemaRotation() {
+        cinemaRotationJob?.cancel()
+        cinemaRotationJob = null
     }
 
     fun toggleAerialVideoScreensaver() {
@@ -1380,6 +1475,14 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         prefs = prefs.copy(thermalHudEnabled = next)
         _state.update { it.copy(thermalHudEnabled = next) }
         showToast(if (next) "Монитор CPU и лазера включён" else "Монитор CPU и лазера выключен")
+        savePrefsAndNotifyRemote()
+    }
+
+    fun toggleJmgoSettingsTranslate() {
+        val next = !prefs.jmgoSettingsTranslateEnabled
+        prefs = prefs.copy(jmgoSettingsTranslateEnabled = next)
+        _state.update { it.copy(jmgoSettingsTranslateEnabled = next) }
+        showToast(if (next) "Перевод настроек JMGO включён" else "Перевод настроек JMGO выключен")
         savePrefsAndNotifyRemote()
     }
 

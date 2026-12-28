@@ -1,11 +1,15 @@
 package dev.xdark.aethertv.ui.components
 
+import android.graphics.Bitmap
 import android.graphics.Matrix
 import android.view.TextureView
 import android.view.ViewGroup
 import androidx.annotation.OptIn
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -17,8 +21,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -32,6 +39,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import dev.xdark.aethertv.data.AerialVideoCache
 import kotlinx.coroutines.delay
+import kotlin.math.roundToInt
 
 /**
  * Hardware-accelerated Apple TV Aerial slow-motion video surface powered by Media3 ExoPlayer
@@ -49,15 +57,23 @@ fun AerialVideoSurface(
     uri: String,
     active: Boolean,
     modifier: Modifier = Modifier,
+    pictureHeightFraction: Float = 1.0f,
+    loopSingle: Boolean = true,
+    onVideoEnded: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val activeRef by rememberUpdatedState(active)
     val uriRef by rememberUpdatedState(uri)
+    val pictureHeightRef by rememberUpdatedState(pictureHeightFraction)
+    val onVideoEndedRef by rememberUpdatedState(onVideoEnded)
     var firstFrameReady by remember { mutableStateOf(false) }
     var retryToken by remember { mutableIntStateOf(0) }
     var retryCount by remember { mutableIntStateOf(0) }
     var textureRef by remember { mutableStateOf<TextureView?>(null) }
+    var holdFrameBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
+    val holdBuffer = remember { Bitmap.createBitmap(1280, 720, Bitmap.Config.ARGB_8888) }
+    val holdAlpha = remember { Animatable(0f) }
 
     val videoAlphaState = animateFloatAsState(
         targetValue = if (firstFrameReady) 1f else 0f,
@@ -71,10 +87,21 @@ fun AerialVideoSurface(
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
             .build()
             .apply {
-                repeatMode = Player.REPEAT_MODE_ONE
+                repeatMode = if (loopSingle) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
                 volume = 0f
                 playWhenReady = true
             }
+    }
+
+    LaunchedEffect(loopSingle) {
+        player.repeatMode = if (loopSingle) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+    }
+
+    LaunchedEffect(firstFrameReady) {
+        if (firstFrameReady && holdFrameBitmap != null) {
+            holdAlpha.animateTo(0f, animationSpec = tween(durationMillis = 220))
+            holdFrameBitmap = null
+        }
     }
 
     DisposableEffect(player) {
@@ -86,12 +113,14 @@ fun AerialVideoSurface(
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_READY && player.videoSize.width > 0) {
                     firstFrameReady = true
+                } else if (playbackState == Player.STATE_ENDED) {
+                    onVideoEndedRef?.invoke()
                 }
             }
 
             override fun onVideoSizeChanged(videoSize: VideoSize) {
                 val tv = textureRef ?: return
-                applyCenterCropTransform(tv, videoSize.width, videoSize.height)
+                applyCenterCropTransform(tv, videoSize.width, videoSize.height, pictureHeightRef)
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -107,6 +136,7 @@ fun AerialVideoSurface(
             player.removeListener(listener)
             player.clearVideoTextureView(textureRef)
             player.release()
+            if (!holdBuffer.isRecycled) holdBuffer.recycle()
         }
     }
 
@@ -120,6 +150,15 @@ fun AerialVideoSurface(
             delay(1_200L)
         }
         val resumed = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        // SHIELD-style freeze-frame capture: keep the last rendered video frame visible while the next clip prepares
+        val tv = textureRef
+        if (firstFrameReady && tv != null && tv.isAvailable && !holdBuffer.isRecycled) {
+            val snap = runCatching { tv.getBitmap(holdBuffer) }.getOrNull()
+            if (snap != null) {
+                holdFrameBitmap = snap.asImageBitmap()
+                holdAlpha.snapTo(1f)
+            }
+        }
         firstFrameReady = false
         player.stop()
         player.clearMediaItems()
@@ -175,52 +214,82 @@ fun AerialVideoSurface(
         }
     }
 
-    AndroidView(
-        factory = { ctx ->
-            TextureView(ctx).apply {
-                layoutParams = ViewGroup.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                )
-                isOpaque = false
-                textureRef = this
-                addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-                    val vs = player.videoSize
-                    if (vs.width > 0 && vs.height > 0) {
-                        applyCenterCropTransform(this, vs.width, vs.height)
+    Box(modifier = modifier.fillMaxSize()) {
+        AndroidView(
+            factory = { ctx ->
+                TextureView(ctx).apply {
+                    layoutParams = ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                    )
+                    isOpaque = false
+                    textureRef = this
+                    addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                        val vs = player.videoSize
+                        if (vs.width > 0 && vs.height > 0) {
+                            applyCenterCropTransform(this, vs.width, vs.height, pictureHeightRef)
+                        }
                     }
+                    player.setVideoTextureView(this)
                 }
-                player.setVideoTextureView(this)
+            },
+            update = { tv ->
+                textureRef = tv
+                val vs = player.videoSize
+                if (vs.width > 0 && vs.height > 0) {
+                    applyCenterCropTransform(tv, vs.width, vs.height, pictureHeightRef)
+                }
+            },
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    alpha = if (holdFrameBitmap != null) 1f else videoAlphaState.value
+                },
+        )
+
+        val frozen = holdFrameBitmap
+        if (frozen != null) {
+            Canvas(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = holdAlpha.value },
+            ) {
+                drawImage(
+                    image = frozen,
+                    dstSize = IntSize(
+                        size.width.roundToInt().coerceAtLeast(1),
+                        size.height.roundToInt().coerceAtLeast(1),
+                    ),
+                )
             }
-        },
-        update = { tv ->
-            textureRef = tv
-            val vs = player.videoSize
-            if (vs.width > 0 && vs.height > 0) {
-                applyCenterCropTransform(tv, vs.width, vs.height)
-            }
-        },
-        modifier = modifier
-            .fillMaxSize()
-            .graphicsLayer { alpha = videoAlphaState.value },
-    )
+        }
+    }
 }
 
-private fun applyCenterCropTransform(tv: TextureView, videoW: Int, videoH: Int) {
+private fun applyCenterCropTransform(
+    tv: TextureView,
+    videoW: Int,
+    videoH: Int,
+    pictureHeightFraction: Float = 1.0f,
+) {
     val viewW = tv.width.toFloat()
     val viewH = tv.height.toFloat()
     if (viewW <= 0f || viewH <= 0f || videoW <= 0 || videoH <= 0) return
 
     val videoAspect = videoW.toFloat() / videoH.toFloat()
     val viewAspect = viewW / viewH
+    val safeFraction = pictureHeightFraction.coerceIn(0.62f, 1.0f)
     val scaleX: Float
     val scaleY: Float
     if (videoAspect > viewAspect) {
-        scaleX = videoAspect / viewAspect
-        scaleY = 1f
+        val zoom = maxOf(1f, 1f / safeFraction)
+        scaleX = (videoAspect / viewAspect) * zoom
+        scaleY = zoom
     } else {
-        scaleX = 1f
-        scaleY = viewAspect / videoAspect
+        val baseY = viewAspect / videoAspect
+        val zoom = maxOf(baseY, 1f / safeFraction)
+        scaleX = (videoAspect / viewAspect) * zoom
+        scaleY = zoom
     }
     val matrix = Matrix()
     matrix.setScale(scaleX, scaleY, viewW / 2f, viewH / 2f)

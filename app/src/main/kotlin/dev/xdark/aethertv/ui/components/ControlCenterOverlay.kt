@@ -86,6 +86,7 @@ private enum class CcPage { MAIN, HDMI, SETTINGS }
 fun ControlCenterOverlay(
     visible: Boolean,
     isViddaDevice: Boolean = true,
+    isJmgoDevice: Boolean = false,
     platformName: String = "Vidda",
     timeText: String,
     weather: WeatherInfo?,
@@ -104,6 +105,7 @@ fun ControlCenterOverlay(
     cecVolumeOsdEnabled: Boolean,
     thermalHudEnabled: Boolean,
     thermalHudPosition: ThermalHudPosition,
+    jmgoSettingsTranslateEnabled: Boolean = true,
     isAetherSystemImeActive: Boolean,
     useInlineKeyboard: Boolean,
     autoSleepMinutes: Int,
@@ -145,6 +147,7 @@ fun ControlCenterOverlay(
     onToggleCecVolumeOsd: () -> Unit,
     onToggleThermalHud: () -> Unit,
     onCycleThermalHudPosition: () -> Unit,
+    onToggleJmgoSettingsTranslate: () -> Unit = {},
     onToggleSystemKeyboard: () -> Unit,
     onToggleInlineKeyboard: () -> Unit,
     onCycleAutoSleepMinutes: () -> Unit,
@@ -947,7 +950,7 @@ fun ControlCenterOverlay(
                                             SettingsGlassRow(
                                                 title = "Обои главного экрана",
                                                 value = wallpaperPreset.title,
-                                                active = wallpaperPreset == WallpaperPreset.AERIAL_VIDEO,
+                                                active = wallpaperPreset == WallpaperPreset.AERIAL_VIDEO || wallpaperPreset == WallpaperPreset.CINEMA_SCENES,
                                                 blurredBackdrop = blurredBackdrop,
                                                 rootWidthPx = rootWidthPx,
                                                 rootHeightPx = rootHeightPx,
@@ -1147,13 +1150,37 @@ fun ControlCenterOverlay(
                                                     blurredBackdrop = blurredBackdrop,
                                                     rootWidthPx = rootWidthPx,
                                                     rootHeightPx = rootHeightPx,
-                                                    onClick = onCycleThermalHudPosition,
-                                                )
-                                            }
+                                                onClick = onCycleThermalHudPosition,
+                                            )
+                                        }
+                                    }
+                                    if (isJmgoDevice) {
+                                        item {
+                                            SettingsGlassRow(
+                                                title = "Саундбар CEC (OSD и сон)",
+                                                value = if (cecVolumeOsdEnabled) "Вкл" else "Выкл",
+                                                active = cecVolumeOsdEnabled,
+                                                blurredBackdrop = blurredBackdrop,
+                                                rootWidthPx = rootWidthPx,
+                                                rootHeightPx = rootHeightPx,
+                                                onClick = onToggleCecVolumeOsd,
+                                            )
                                         }
                                         item {
                                             SettingsGlassRow(
-                                                title = "Системная клавиатура",
+                                                title = "Перевод настроек JMGO",
+                                                value = if (jmgoSettingsTranslateEnabled) "Вкл" else "Выкл",
+                                                active = jmgoSettingsTranslateEnabled,
+                                                blurredBackdrop = blurredBackdrop,
+                                                rootWidthPx = rootWidthPx,
+                                                rootHeightPx = rootHeightPx,
+                                                onClick = onToggleJmgoSettingsTranslate,
+                                            )
+                                        }
+                                    }
+                                    item {
+                                        SettingsGlassRow(
+                                            title = "Системная клавиатура",
                                                 value = when {
                                                     isAetherSystemImeActive -> "Aether IME"
                                                     isViddaDevice -> "ruKeyboard"
@@ -1448,7 +1475,10 @@ private fun HeaderTabButton(
                 scaleY = scale
             }
             .clip(CircleShape)
-            .background(if (active) Color(0xF5F5F8FD) else Color(0x2EFFFFFF))
+            .then(
+                if (active) Modifier.background(TvOsTokens.FocusedPorcelainBrush)
+                else Modifier.background(Color(0x2EFFFFFF)),
+            )
             .border(
                 width = if (focused) 1.5.dp else 0.75.dp,
                 color = if (focused) TvOsColors.AccentBlue else Color(0x40FFFFFF),
@@ -1486,7 +1516,7 @@ private fun HeaderTabButton(
     ) {
         TvOsIcon(
             symbol = symbol,
-            tint = if (active) Color(0xFF0A0D14) else TvOsColors.TextPrimary.copy(alpha = 0.85f),
+            tint = if (active) TvOsColors.FocusedInk else TvOsColors.TextPrimary.copy(alpha = 0.85f),
             size = 14.dp,
         )
     }
@@ -1549,12 +1579,12 @@ private fun BentoGlassButton(
 
     val scaleState = animateFloatAsState(
         targetValue = if (focused) 1.05f else 1.0f,
-        animationSpec = TvOsTokens.focusSpring(),
+        animationSpec = TvOsTokens.focusTween(focused),
         label = "bentoScale",
     )
     // Instant color switch eliminates 10x per-frame Compose recompositions on TV GPU
-    val fg = if (focused) Color(0xFF0A0D14) else TvOsColors.TextPrimary
-    val subFg = if (focused) Color(0xB30A0D14) else TvOsColors.TextSecondary
+    val fg = if (focused) TvOsColors.FocusedInk else TvOsColors.TextPrimary
+    val subFg = if (focused) TvOsColors.FocusedSubInk else TvOsColors.TextSecondary
 
     Box(
         modifier = modifier
@@ -1614,7 +1644,7 @@ private fun BentoGlassButton(
                 modifier = Modifier
                     .matchParentSize()
                     .clip(shape)
-                    .background(Color(0xF5F5F8FD))
+                    .background(TvOsTokens.FocusedPorcelainBrush)
                     .border(1.2.dp, Color.White, shape),
             )
         } else if (active) {

@@ -44,6 +44,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.tv.material3.Text
 import dev.xdark.aethertv.data.AerialVideo
 import dev.xdark.aethertv.data.BingWallpaper
+import dev.xdark.aethertv.data.CinemaScene
 import dev.xdark.aethertv.model.NowPlayingInfo
 import dev.xdark.aethertv.model.WallpaperPreset
 import dev.xdark.aethertv.model.WeatherInfo
@@ -55,6 +56,7 @@ fun AmbientScreensaver(
     visible: Boolean,
     preset: WallpaperPreset,
     bingWallpaper: BingWallpaper?,
+    cinemaScene: CinemaScene? = null,
     useAerialVideo: Boolean,
     aerialVideo: AerialVideo?,
     aerialAutoRotateMinutes: Int,
@@ -64,6 +66,7 @@ fun AmbientScreensaver(
     weather: WeatherInfo?,
     nowPlaying: NowPlayingInfo?,
     onCycleAerialVideo: () -> Unit,
+    onAdvanceCinemaScene: (() -> Unit)? = null,
     onPlayPause: () -> Unit,
     onSkipNext: () -> Unit,
     onDismiss: () -> Unit,
@@ -136,6 +139,8 @@ fun AmbientScreensaver(
                     else -> preset
                 },
                 bingWallpaper = bingWallpaper,
+                cinemaScene = cinemaScene,
+                onAdvanceCinemaScene = onAdvanceCinemaScene,
                 focusedApp = null,
                 focusedAccentColor = Color.Transparent,
                 focusedInDock = false,

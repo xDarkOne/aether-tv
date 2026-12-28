@@ -43,11 +43,14 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
+import android.net.Uri
 import dev.xdark.aethertv.data.BingWallpaper
+import dev.xdark.aethertv.data.CinemaScene
 import dev.xdark.aethertv.model.LauncherApp
 import dev.xdark.aethertv.model.WallpaperPreset
 import dev.xdark.aethertv.ui.theme.TvOsColors
 import dev.xdark.aethertv.ui.theme.TvOsTypography
+import java.io.File
 import kotlin.math.roundToInt
 
 private val DynamicBaseBrush = Brush.verticalGradient(
@@ -60,6 +63,21 @@ private val HeroBannerSheenBrush = Brush.linearGradient(
     0.0f to Color(0x28FFFFFF),
     0.45f to Color.Transparent,
     1.0f to Color(0x14000000),
+)
+
+// SHIELD 2-zone atmospheric cinema scrim: keeps 22%..72% vivid while anchoring header & dock legibility
+private val ShieldMainCinemaScrimBrush = Brush.verticalGradient(
+    0.00f to Color(0x2407121B),
+    0.22f to Color(0x00081521),
+    0.50f to Color(0x00020712),
+    0.72f to Color(0x38020712),
+    1.00f to Color(0xD4030611),
+)
+
+private val ShieldHeaderReadabilityScrimBrush = Brush.verticalGradient(
+    0.00f to Color(0x4D041023),
+    0.21f to Color(0x00041023),
+    1.00f to Color(0x00041023),
 )
 
 /**
@@ -81,6 +99,8 @@ fun BackdropLayer(
     modifier: Modifier = Modifier,
     enableDrift: Boolean = false,
     aerialVideoUri: String? = null,
+    cinemaScene: CinemaScene? = null,
+    onAdvanceCinemaScene: (() -> Unit)? = null,
     suppressBrandHero: Boolean = false,
 ) {
     val driftState: State<Float> = if (enableDrift) {
@@ -158,6 +178,59 @@ fun BackdropLayer(
                 )
             }
 
+            preset == WallpaperPreset.CINEMA_SCENES && cinemaScene != null -> {
+                // Keep crisp Bing/fallback photo underneath so transitions between clips never flash black
+                val fallbackImg = cinemaScene.wallpaper?.crispImage ?: bingWallpaper?.crispImage
+                if (fallbackImg != null) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val dst = IntSize(size.width.roundToInt().coerceAtLeast(1), size.height.roundToInt().coerceAtLeast(1))
+                        drawImage(image = fallbackImg, dstSize = dst)
+                    }
+                }
+                if (cinemaScene.isVideo) {
+                    AerialVideoSurface(
+                        uri = Uri.fromFile(File(cinemaScene.localFilePath)).toString(),
+                        active = !dimForOverlay && !isScrolledIntoGrid,
+                        pictureHeightFraction = cinemaScene.pictureHeightFraction,
+                        loopSingle = false,
+                        onVideoEnded = onAdvanceCinemaScene,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else if (cinemaScene.wallpaper != null) {
+                    AnimatedContent(
+                        targetState = cinemaScene,
+                        transitionSpec = { fadeIn(tween(420)) togetherWith fadeOut(tween(240)) },
+                        label = "cinemaStillCrossfade",
+                    ) { scene ->
+                        val wp = scene.wallpaper
+                        if (wp != null) {
+                            Canvas(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer {
+                                        if (enableDrift) {
+                                            val d = driftState.value
+                                            val s = 1.0f + d * 0.045f
+                                            scaleX = s
+                                            scaleY = s
+                                            translationX = (d - 0.5f) * 18f
+                                        }
+                                    },
+                            ) {
+                                val dst = IntSize(size.width.roundToInt().coerceAtLeast(1), size.height.roundToInt().coerceAtLeast(1))
+                                val blurA = blurBlendState.value
+                                if (blurA < 0.99f) {
+                                    drawImage(image = wp.crispImage, dstSize = dst)
+                                }
+                                if (blurA > 0.01f) {
+                                    drawImage(image = wp.blurredImage, dstSize = dst, alpha = blurA)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             preset == WallpaperPreset.AERIAL_BING && bingWallpaper != null -> {
                 // Single-pass 60fps GPU backdrop:
                 // - Crisp RGB_565 wallpaper already has cinematic vignette pre-baked (1 opaque pass!)
@@ -199,7 +272,7 @@ fun BackdropLayer(
             }
 
             else -> {
-                val effectivePreset = if (preset == WallpaperPreset.AERIAL_BING) {
+                val effectivePreset = if (preset == WallpaperPreset.AERIAL_BING || preset == WallpaperPreset.CINEMA_SCENES) {
                     WallpaperPreset.TAHOE_TWILIGHT
                 } else {
                     preset
@@ -213,18 +286,26 @@ fun BackdropLayer(
         }
 
         // Scrim pass ONLY for non-Bing presets (Bing handles its own scrim inside the single Canvas pass!)
-        if (!(preset == WallpaperPreset.AERIAL_BING && bingWallpaper != null)) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .drawBehind {
+        val isBingHandled = preset == WallpaperPreset.AERIAL_BING && bingWallpaper != null
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .drawBehind {
+                    // SHIELD 2-zone atmospheric cinema scrim (top header shade + deep bottom dock anchor)
+                    if (preset != WallpaperPreset.DYNAMIC_TVOS) {
+                        if (!isBingHandled) {
+                            drawRect(brush = ShieldMainCinemaScrimBrush)
+                        }
+                        drawRect(brush = ShieldHeaderReadabilityScrimBrush)
+                    }
+                    if (!isBingHandled) {
                         val scrim = scrimAlphaState.value
                         if (scrim > 0.01f) {
                             drawRect(color = Color(0xFF0A0B0E).copy(alpha = scrim))
                         }
-                    },
-            )
-        }
+                    }
+                },
+        )
     }
 }
 
@@ -371,6 +452,7 @@ private fun ProceduralAerialCanvas(
             WallpaperPreset.TAHOE_TWILIGHT,
             WallpaperPreset.AERIAL_BING,
             WallpaperPreset.AERIAL_VIDEO,
+            WallpaperPreset.CINEMA_SCENES,
             WallpaperPreset.DYNAMIC_TVOS,
             -> listOf(
                 Color(0xFF070C1A),

@@ -4,6 +4,8 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.provider.Settings
+import dev.xdark.aethertv.platform.DevicePlatform
+import dev.xdark.aethertv.platform.JmgoAccessibilityController
 import java.io.File
 import java.io.RandomAccessFile
 import java.util.concurrent.atomic.AtomicBoolean
@@ -84,6 +86,10 @@ object AccessibilityHealer {
      */
     suspend fun rebindCleanly(context: Context, reason: String): Boolean = withCrossProcessLock(context) {
         val appCtx = context.applicationContext
+        if (DevicePlatform.isJmgo(appCtx)) {
+            if (!JmgoAccessibilityController.isLauncherOverrideEnabled(appCtx)) return@withCrossProcessLock false
+            return@withCrossProcessLock JmgoAccessibilityController.ensureBoundSuspend(appCtx, forceRebind = true)
+        }
         if (isDisabledByUser(appCtx)) return@withCrossProcessLock false
         if (isToggleInCooldown(appCtx)) return@withCrossProcessLock false
         markToggleAttempted(appCtx)
@@ -139,6 +145,9 @@ object AccessibilityHealer {
     suspend fun disableOnlySelf(context: Context): Boolean = withCrossProcessLock(context) {
         val appCtx = context.applicationContext
         AetherHealJob.cancelAll(appCtx)
+        if (DevicePlatform.isJmgo(appCtx)) {
+            return@withCrossProcessLock JmgoAccessibilityController.setEnabled(appCtx, false)
+        }
         val myComponent = "${appCtx.packageName}/${AetherAccessibilityService::class.java.name}"
         val myShort = "${appCtx.packageName}/.vidda.AetherAccessibilityService"
         val hasWriteSecure = appCtx.checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS) ==
@@ -180,6 +189,13 @@ object AccessibilityHealer {
 
     suspend fun ensureRunningSuspend(context: Context, force: Boolean = false): Boolean = withCrossProcessLock(context) {
         val appCtx = context.applicationContext
+        if (DevicePlatform.isJmgo(appCtx)) {
+            if (!force && !JmgoAccessibilityController.isLauncherOverrideEnabled(appCtx)) {
+                AetherHealJob.cancelAll(appCtx)
+                return@withCrossProcessLock false
+            }
+            return@withCrossProcessLock JmgoAccessibilityController.ensureBoundSuspend(appCtx, forceRebind = force)
+        }
         if (!force && isDisabledByUser(appCtx)) {
             AetherHealJob.cancelAll(appCtx)
             return@withCrossProcessLock false

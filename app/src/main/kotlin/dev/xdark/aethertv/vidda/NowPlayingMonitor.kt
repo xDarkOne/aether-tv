@@ -13,6 +13,10 @@ import android.os.Handler
 import android.os.Looper
 import android.service.notification.NotificationListenerService
 import dev.xdark.aethertv.model.NowPlayingInfo
+import dev.xdark.aethertv.platform.DevicePlatform
+import dev.xdark.aethertv.platform.JmgoAccessibilityController
+import dev.xdark.aethertv.platform.JmgoStrLifecycleGuard
+import dev.xdark.aethertv.platform.JmgoVoiceAssistantGuard
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
@@ -22,10 +26,19 @@ class AetherNotificationListener : NotificationListenerService() {
     override fun onListenerConnected() {
         super.onListenerConnected()
         isConnected = true
-        // Hisense reliably rebinds NotificationListenerService after every cold boot,
-        // hard power-cut, and STR wake — use it as a rock-solid zero-delay heal hook!
-        AetherHealJob.schedulePeriodic(applicationContext)
-        AccessibilityHealer.ensureRunningAsync(applicationContext, delayMs = 800L)
+        // Both Hisense and JMGO keep NotificationListenerService alive/rebound across cold boots
+        // and STR sleep — use it as a rock-solid zero-delay heal hook for the active platform.
+        if (DevicePlatform.isJmgo(applicationContext)) {
+            JmgoStrLifecycleGuard.install(applicationContext)
+            if (JmgoAccessibilityController.isLauncherOverrideEnabled(applicationContext)) {
+                AetherHealJob.schedulePeriodic(applicationContext)
+                JmgoAccessibilityController.ensureBoundAsync(applicationContext, delayMs = 800L)
+                JmgoVoiceAssistantGuard.syncSuppressionAsync(applicationContext, suppress = true)
+            }
+        } else if (DevicePlatform.isVidda(applicationContext)) {
+            AetherHealJob.schedulePeriodic(applicationContext)
+            AccessibilityHealer.ensureRunningAsync(applicationContext, delayMs = 800L)
+        }
     }
 
     override fun onListenerDisconnected() {

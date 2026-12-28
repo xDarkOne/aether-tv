@@ -7,6 +7,9 @@ import android.app.job.JobService
 import android.content.ComponentName
 import android.content.Context
 import dev.xdark.aethertv.platform.DevicePlatform
+import dev.xdark.aethertv.platform.JmgoAccessibilityController
+import dev.xdark.aethertv.platform.JmgoStrLifecycleGuard
+import dev.xdark.aethertv.platform.JmgoVoiceAssistantGuard
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -31,12 +34,19 @@ class AetherHealJob : JobService() {
         runningJobs.remove(jobId)?.cancel()
         val job = scope.launch {
             try {
-                if (!DevicePlatform.isVidda(applicationContext) || AccessibilityHealer.isDisabledByUser(applicationContext)) {
-                    cancelAll(applicationContext)
-                } else {
+                val isVidda = DevicePlatform.isVidda(applicationContext)
+                val isJmgo = DevicePlatform.isJmgo(applicationContext)
+                if (isVidda && !AccessibilityHealer.isDisabledByUser(applicationContext)) {
                     runCatching {
                         AccessibilityHealer.ensureRunningSuspend(applicationContext)
                     }
+                } else if (isJmgo && JmgoAccessibilityController.isLauncherOverrideEnabled(applicationContext)) {
+                    runCatching {
+                        JmgoAccessibilityController.ensureBoundSuspend(applicationContext)
+                        JmgoVoiceAssistantGuard.syncSuppressionSuspend(applicationContext, suppress = true)
+                    }
+                } else {
+                    cancelAll(applicationContext)
                 }
             } finally {
                 runningJobs.remove(jobId)
@@ -63,8 +73,14 @@ class AetherHealJob : JobService() {
         private const val ONESHOT_JOB_ID = 4102
         private const val INTERVAL_MS = 15L * 60L * 1000L
 
+        private fun shouldRunOnThisDevice(context: Context): Boolean = when {
+            DevicePlatform.isVidda(context) -> !AccessibilityHealer.isDisabledByUser(context)
+            DevicePlatform.isJmgo(context) -> JmgoAccessibilityController.isLauncherOverrideEnabled(context)
+            else -> false
+        }
+
         fun schedulePeriodic(context: Context) {
-            if (!DevicePlatform.isVidda(context) || AccessibilityHealer.isDisabledByUser(context)) {
+            if (!shouldRunOnThisDevice(context)) {
                 cancelAll(context)
                 return
             }
@@ -81,7 +97,7 @@ class AetherHealJob : JobService() {
         }
 
         fun scheduleCheckSoon(context: Context, delayMs: Long = 2_000L) {
-            if (!DevicePlatform.isVidda(context) || AccessibilityHealer.isDisabledByUser(context)) {
+            if (!shouldRunOnThisDevice(context)) {
                 cancelAll(context)
                 return
             }

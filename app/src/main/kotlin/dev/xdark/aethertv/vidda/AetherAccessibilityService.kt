@@ -17,6 +17,8 @@ import dev.xdark.aethertv.model.CustomButtonBinding
 import dev.xdark.aethertv.model.RemoteAction
 import dev.xdark.aethertv.model.ThermalHudPosition
 import dev.xdark.aethertv.platform.DevicePlatform
+import dev.xdark.aethertv.platform.JmgoVoiceAssistantGuard
+import dev.xdark.aethertv.platform.JmgoSoundbarCecController
 import dev.xdark.aethertv.voice.AppSearchTypers
 import dev.xdark.aethertv.voice.VoiceOverlayActivity
 import java.io.File
@@ -56,6 +58,8 @@ class AetherAccessibilityService : AccessibilityService() {
     private lateinit var sleepWatcher: ViddaSleepWatcher
     private lateinit var searchTypers: AppSearchTypers
     private lateinit var nowPlayingMonitor: NowPlayingMonitor
+    private var jmgoSettingsTracker: JmgoSettingsAccessibilityTracker? = null
+    private var jmgoSoundbarCec: JmgoSoundbarCecController? = null
 
     @Volatile
     private var keyFilterEnabled = true
@@ -67,6 +71,8 @@ class AetherAccessibilityService : AccessibilityService() {
     private var remoteServiceDisabledByUser = false
     @Volatile
     private var jmgoOverrideLauncher = false
+    @Volatile
+    private var jmgoSettingsTranslateEnabled = true
     @Volatile
     private var jmgoLastRedirectAtMs = 0L
     @Volatile
@@ -119,6 +125,7 @@ class AetherAccessibilityService : AccessibilityService() {
     private var controlCenterJob: Job? = null
     private var voiceLaunchJob: Job? = null
     private var receiversRegistered = false
+    private var jmgoPowerReceiverRegistered = false
     private var lastWindowsCheckAtMs = 0L
 
     // Real-time zombie duplicate AccessibilityServiceConnection detector (Android 11 KeyEventDispatcher 500ms stall)
@@ -196,13 +203,22 @@ class AetherAccessibilityService : AccessibilityService() {
                     switcherOverlay.hide()
                     controlCenterOverlay.hide()
                     if (::systemOsdOverlay.isInitialized) systemOsdOverlay.hideAll()
+                    jmgoSettingsTracker?.onScreenOff()
                     if (::cecThermalMonitor.isInitialized) cecThermalMonitor.onScreenOff()
+                    if (DevicePlatform.isJmgo(this@AetherAccessibilityService)) {
+                        jmgoSoundbarCec?.onProjectorSleep(enabled = cecVolumeOsdEnabled)
+                    } else if (DevicePlatform.isVidda(this@AetherAccessibilityService) && cecVolumeOsdEnabled && ::cecThermalMonitor.isInitialized && cecThermalMonitor.isArcActive) {
+                        scope.launch(Dispatchers.IO) { MikCecBridge.sendStandbyToAudioSystem() }
+                    }
                     if (::sleepWatcher.isInitialized) sleepWatcher.onScreenOff()
                 }
                 Intent.ACTION_SCREEN_ON -> {
                     val wasOff = screenWentOff
                     screenWentOff = false
                     if (::cecThermalMonitor.isInitialized) cecThermalMonitor.onScreenOn()
+                    if (DevicePlatform.isJmgo(this@AetherAccessibilityService)) {
+                        jmgoSoundbarCec?.onProjectorWake(enabled = cecVolumeOsdEnabled)
+                    }
                     if (::sleepWatcher.isInitialized) sleepWatcher.onScreenOn()
                     if (::systemOsdOverlay.isInitialized && !inSystemSensitiveUi && !remoteServiceDisabledByUser) {
                         systemOsdOverlay.updateThermalHud(thermalHudEnabled, ViddaTelemetryHub.state.value, thermalHudPositionId)
@@ -222,6 +238,23 @@ class AetherAccessibilityService : AccessibilityService() {
                         }
                     }
                     scheduleDuplicateBindingGuard()
+                }
+            }
+        }
+    }
+
+    private val jmgoPowerReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            when (intent.action) {
+                JmgoSoundbarCecController.ACTION_JMGO_STR_SCREEN_OFF -> {
+                    screenWentOff = true
+                    if (::systemOsdOverlay.isInitialized) systemOsdOverlay.hideAll()
+                    jmgoSettingsTracker?.onScreenOff()
+                    jmgoSoundbarCec?.onProjectorSleep(enabled = cecVolumeOsdEnabled)
+                }
+                JmgoSoundbarCecController.ACTION_JMGO_STR_SCREEN_ON -> {
+                    screenWentOff = false
+                    jmgoSoundbarCec?.onProjectorWake(enabled = cecVolumeOsdEnabled)
                 }
             }
         }
@@ -270,6 +303,15 @@ class AetherAccessibilityService : AccessibilityService() {
         instance = this
         isRunning = true
 
+        // On non-JMGO platforms (Hisense Vidda / generic Android TV), strip focus/selection events
+        // so Android 11 AccessibilityManagerService never sends extra IPC traffic on D-pad navigation.
+        if (!DevicePlatform.isJmgo(this)) {
+            runCatching { serviceInfo }.getOrNull()?.let { info ->
+                info.eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or AccessibilityEvent.TYPE_WINDOWS_CHANGED
+                runCatching { serviceInfo = info }
+            }
+        }
+
         recentTracker = RecentAppsTracker(this)
         localAdb = LocalAdbClient(this)
         inputController = HisenseInputController(this)
@@ -303,6 +345,23 @@ class AetherAccessibilityService : AccessibilityService() {
         )
 
         systemOsdOverlay = ViddaSystemOsdOverlay(this)
+        if (DevicePlatform.isJmgo(this)) {
+            jmgoSettingsTracker = JmgoSettingsAccessibilityTracker(this).also { it.warmUp() }
+            jmgoSoundbarCec = JmgoSoundbarCecController(
+                context = this,
+                localAdb = localAdb,
+                scope = scope,
+                onCecAudioSynced = { volume, muted, silent ->
+                    if (cecVolumeOsdEnabled) {
+                        if (silent) {
+                            systemOsdOverlay.syncCecVolumeSilently(volume = volume, muted = muted)
+                        } else {
+                            systemOsdOverlay.showCecVolume(volume = volume, muted = muted)
+                        }
+                    }
+                },
+            ).also { it.warmUp() }
+        }
         searchTypers = AppSearchTypers(this)
         nowPlayingMonitor = NowPlayingMonitor(this)
 
@@ -362,6 +421,9 @@ class AetherAccessibilityService : AccessibilityService() {
 
             AetherHealJob.schedulePeriodic(this)
             scheduleDuplicateBindingGuard()
+        } else if (DevicePlatform.isJmgo(this) && jmgoOverrideLauncher) {
+            AetherHealJob.schedulePeriodic(this)
+            JmgoVoiceAssistantGuard.syncSuppressionAsync(this, suppress = true)
         } else {
             AetherHealJob.cancelAll(this)
         }
@@ -388,6 +450,14 @@ class AetherAccessibilityService : AccessibilityService() {
             ContextCompat.registerReceiver(this, bridgeReceiver, bridgeFilter, ContextCompat.RECEIVER_NOT_EXPORTED)
             receiversRegistered = true
         }
+        if (DevicePlatform.isJmgo(this) && !jmgoPowerReceiverRegistered) {
+            val jmgoPowerFilter = IntentFilter().apply {
+                addAction(JmgoSoundbarCecController.ACTION_JMGO_STR_SCREEN_OFF)
+                addAction(JmgoSoundbarCecController.ACTION_JMGO_STR_SCREEN_ON)
+            }
+            ContextCompat.registerReceiver(this, jmgoPowerReceiver, jmgoPowerFilter, ContextCompat.RECEIVER_EXPORTED)
+            jmgoPowerReceiverRegistered = true
+        }
         pushRemoteStateToUi()
     }
 
@@ -407,9 +477,17 @@ class AetherAccessibilityService : AccessibilityService() {
             runCatching { unregisterReceiver(bridgeReceiver) }
             receiversRegistered = false
         }
+        if (jmgoPowerReceiverRegistered) {
+            runCatching { unregisterReceiver(jmgoPowerReceiver) }
+            jmgoPowerReceiverRegistered = false
+        }
         if (::switcherOverlay.isInitialized) switcherOverlay.hide()
         if (::controlCenterOverlay.isInitialized) controlCenterOverlay.hide()
         if (::systemOsdOverlay.isInitialized) systemOsdOverlay.destroy()
+        jmgoSettingsTracker?.destroy()
+        jmgoSettingsTracker = null
+        jmgoSoundbarCec?.destroy()
+        jmgoSoundbarCec = null
         if (::cecThermalMonitor.isInitialized) cecThermalMonitor.destroy()
         if (::sleepWatcher.isInitialized) sleepWatcher.destroy()
         if (::searchTypers.isInitialized) searchTypers.cancelAll()
@@ -420,6 +498,16 @@ class AetherAccessibilityService : AccessibilityService() {
     override fun onInterrupt() = Unit
 
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
+        val evType = event.eventType
+        if (evType == AccessibilityEvent.TYPE_VIEW_FOCUSED || evType == AccessibilityEvent.TYPE_VIEW_SELECTED) {
+            if (DevicePlatform.isJmgo(this) && !remoteServiceDisabledByUser && !screenWentOff && !inSystemSensitiveUi) {
+                jmgoSettingsTracker?.onAccessibilityEvent(event)
+            }
+            return
+        }
+        if (DevicePlatform.isJmgo(this) && !remoteServiceDisabledByUser && !screenWentOff && !inSystemSensitiveUi) {
+            jmgoSettingsTracker?.onAccessibilityEvent(event)
+        }
         if (event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
             // Recover from transient SystemUI / GMS / Permission dialogs that dismiss without TYPE_WINDOW_STATE_CHANGED
             if (inSystemSensitiveUi && !remoteServiceDisabledByUser) {
@@ -471,6 +559,7 @@ class AetherAccessibilityService : AccessibilityService() {
                 if (::switcherOverlay.isInitialized) switcherOverlay.hide()
                 if (::controlCenterOverlay.isInitialized) controlCenterOverlay.hide()
                 if (::systemOsdOverlay.isInitialized) systemOsdOverlay.hideAll()
+                jmgoSettingsTracker?.onHideAll()
             } else if (!screenWentOff && DevicePlatform.isVidda(this) && ::systemOsdOverlay.isInitialized) {
                 systemOsdOverlay.updateThermalHud(thermalHudEnabled, ViddaTelemetryHub.state.value, thermalHudPositionId)
             }
@@ -557,6 +646,10 @@ class AetherAccessibilityService : AccessibilityService() {
         }
 
         if (remoteServiceDisabledByUser || inSystemSensitiveUi) return false
+
+        if (DevicePlatform.isJmgo(this)) {
+            jmgoSettingsTracker?.onKeyEvent(event)
+        }
 
         // Consume the matching ACTION_UP for any ACTION_DOWN swallowed by sleep-warning cancel or key capture
         val swallowed = swallowedUntilUpKeyCode
@@ -704,6 +797,15 @@ class AetherAccessibilityService : AccessibilityService() {
                 KeyEvent.KEYCODE_VOLUME_MUTE -> {
                     systemOsdOverlay.onRemoteVolumeKey(0, true)
                     if (arcActive) cecThermalMonitor.scheduleQuietPostSettleSync()
+                }
+            }
+        } else if (DevicePlatform.isJmgo(this) && cecVolumeOsdEnabled && event.action == KeyEvent.ACTION_DOWN && ::systemOsdOverlay.isInitialized) {
+            val cec = jmgoSoundbarCec
+            if (cec != null && cec.isHdmiArcOutputConnected()) {
+                when (event.keyCode) {
+                    KeyEvent.KEYCODE_VOLUME_UP -> systemOsdOverlay.onRemoteVolumeKey(+1, false, preferArcFallback = true)
+                    KeyEvent.KEYCODE_VOLUME_DOWN -> systemOsdOverlay.onRemoteVolumeKey(-1, false, preferArcFallback = true)
+                    KeyEvent.KEYCODE_VOLUME_MUTE -> systemOsdOverlay.onRemoteVolumeKey(0, true, preferArcFallback = true)
                 }
             }
         }
@@ -1074,6 +1176,7 @@ class AetherAccessibilityService : AccessibilityService() {
         openOnPowerOn = json?.optBoolean("openOnPowerOn", true) ?: true
         remoteServiceDisabledByUser = json?.optBoolean("remoteServiceDisabledByUser", false) ?: false
         jmgoOverrideLauncher = json?.optBoolean("jmgoOverrideLauncher", false) ?: false
+        jmgoSettingsTranslateEnabled = json?.optBoolean("jmgoSettingsTranslateEnabled", true) ?: true
         excludedKeyPackages = buildSet {
             val arr = json?.optJSONArray("excludedKeyPackages")
             if (arr != null) {
@@ -1098,6 +1201,11 @@ class AetherAccessibilityService : AccessibilityService() {
             if (::switcherOverlay.isInitialized) switcherOverlay.hide()
             if (::controlCenterOverlay.isInitialized) controlCenterOverlay.hide()
             if (::systemOsdOverlay.isInitialized) systemOsdOverlay.hideAll()
+            jmgoSettingsTracker?.setEnabled(false)
+            jmgoSoundbarCec?.configure(false)
+            if (DevicePlatform.isJmgo(this)) {
+                JmgoVoiceAssistantGuard.syncSuppressionAsync(this, suppress = false)
+            }
             if (::cecThermalMonitor.isInitialized) cecThermalMonitor.configure(false, false)
             if (::sleepWatcher.isInitialized) sleepWatcher.configureAutoSleep(0)
             AetherHealJob.cancelAll(this)
@@ -1164,6 +1272,10 @@ class AetherAccessibilityService : AccessibilityService() {
                 cecThermalMonitor.configure(false, false)
             }
         }
+        if (DevicePlatform.isJmgo(this)) {
+            jmgoSoundbarCec?.configure(cecVolumeOsdEnabled)
+            JmgoVoiceAssistantGuard.syncSuppressionAsync(this, suppress = jmgoOverrideLauncher)
+        }
         if (::sleepWatcher.isInitialized) {
             sleepWatcher.configureAutoSleep(if (DevicePlatform.isVidda(this)) autoSleepMin else 0)
         }
@@ -1174,6 +1286,7 @@ class AetherAccessibilityService : AccessibilityService() {
                 systemOsdOverlay.hideAll()
             }
         }
+        jmgoSettingsTracker?.setEnabled(DevicePlatform.isJmgo(this) && jmgoSettingsTranslateEnabled)
         pushRemoteStateToUi()
     }
 
@@ -1223,6 +1336,7 @@ class AetherAccessibilityService : AccessibilityService() {
     }
 
     private fun triggerDuplicateBindingSelfHeal(reason: String) {
+        if (!DevicePlatform.isVidda(this)) return
         if (remoteServiceDisabledByUser) return
         scope.launch {
             AccessibilityHealer.rebindCleanly(this@AetherAccessibilityService, reason)

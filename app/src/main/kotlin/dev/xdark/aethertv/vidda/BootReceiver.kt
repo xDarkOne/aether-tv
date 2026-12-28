@@ -6,6 +6,8 @@ import android.content.Intent
 import dev.xdark.aethertv.MainActivity
 import dev.xdark.aethertv.platform.DevicePlatform
 import dev.xdark.aethertv.platform.JmgoAccessibilityController
+import dev.xdark.aethertv.platform.JmgoStrLifecycleGuard
+import dev.xdark.aethertv.platform.JmgoVoiceAssistantGuard
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -37,7 +39,7 @@ class BootReceiver : BroadcastReceiver() {
 
                 val isVidda = DevicePlatform.isVidda(appCtx)
                 val isJmgo = DevicePlatform.isJmgo(appCtx)
-                if (isVidda && !disabledByUser) {
+                if ((isVidda && !disabledByUser) || (isJmgo && jmgoOverride)) {
                     AetherHealJob.schedulePeriodic(appCtx)
                     AetherHealJob.scheduleCheckSoon(appCtx, delayMs = 3_000L)
                 } else {
@@ -45,7 +47,15 @@ class BootReceiver : BroadcastReceiver() {
                 }
 
                 if (isJmgo) {
-                    JmgoAccessibilityController.syncState(appCtx, wantEnabled = jmgoOverride)
+                    JmgoStrLifecycleGuard.install(appCtx)
+                    if (jmgoOverride) {
+                        withTimeoutOrNull(7_000L) {
+                            JmgoAccessibilityController.ensureBoundSuspend(appCtx)
+                            JmgoVoiceAssistantGuard.syncSuppressionSuspend(appCtx, suppress = true)
+                        }
+                    } else {
+                        JmgoAccessibilityController.syncState(appCtx, wantEnabled = false)
+                    }
                 }
 
                 if (action != Intent.ACTION_MY_PACKAGE_REPLACED && (!isVidda || !disabledByUser) && autoStart) {

@@ -17,14 +17,24 @@ import java.net.Socket
 import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.io.ByteArrayInputStream
 import java.security.KeyFactory
 import java.security.KeyPair
 import java.security.KeyPairGenerator
+import java.security.KeyStore
+import java.security.SecureRandom
 import java.security.Signature
+import java.security.cert.CertificateFactory
+import java.security.cert.X509Certificate
 import java.security.interfaces.RSAPublicKey
 import java.security.spec.PKCS8EncodedKeySpec
 import java.security.spec.X509EncodedKeySpec
 import java.util.Base64
+import javax.net.ssl.KeyManagerFactory
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.TrustManager
+import javax.net.ssl.X509TrustManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -257,9 +267,11 @@ class LocalAdbClient(private val context: Context) {
 }
 
 private class LocalAdbConn private constructor(
-    private val socket: Socket,
-    private val input: InputStream,
-    private val output: OutputStream,
+    private var socket: Socket,
+    private var input: InputStream,
+    private var output: OutputStream,
+    private val host: String,
+    private val port: Int,
 ) : Closeable {
     private var nextLocalId = 1
     private var maxData = AdbFrame.MAX_DATA
@@ -401,6 +413,10 @@ private class LocalAdbConn private constructor(
                     if (msg.arg1 in 1 until AdbFrame.MAX_DATA) maxData = msg.arg1
                     return true
                 }
+                msg.command == AdbFrame.STLS -> {
+                    send(AdbFrame(AdbFrame.STLS, AdbFrame.STLS_VERSION, 0))
+                    upgradeToTls(key)
+                }
                 msg.command != AdbFrame.AUTH || msg.arg0 != AdbFrame.AUTH_TOKEN -> Unit
                 !signed -> {
                     signed = true
@@ -421,6 +437,20 @@ private class LocalAdbConn private constructor(
         output.flush()
     }
 
+    private fun upgradeToTls(key: LocalAdbKey) {
+        val sslCtx = key.sslContext()
+        val tlsSocket = sslCtx.socketFactory.createSocket(socket, host, port, true) as SSLSocket
+        tlsSocket.soTimeout = socket.soTimeout
+        val supported = tlsSocket.supportedProtocols
+        if ("TLSv1.3" in supported) {
+            tlsSocket.enabledProtocols = arrayOf("TLSv1.3")
+        }
+        tlsSocket.startHandshake()
+        socket = tlsSocket
+        input = tlsSocket.inputStream
+        output = tlsSocket.outputStream
+    }
+
     override fun close() {
         runCatching { socket.close() }
     }
@@ -435,19 +465,35 @@ private class LocalAdbConn private constructor(
             offerKey: Boolean,
             promptMillis: Int,
         ): LocalAdbConn? {
-            val socket = Socket()
-            try {
-                socket.connect(InetSocketAddress(host, port), 450)
-                socket.soTimeout = if (offerKey) 4_000 else 2_500
-                val conn = LocalAdbConn(socket, socket.getInputStream(), socket.getOutputStream())
-                if (conn.handshake(key, offerKey, promptMillis)) return conn
-            } catch (e: IOException) {
-                runCatching { socket.close() }
-                throw e
+            val candidatePorts = buildList {
+                add(port)
+                val tlsPort = readAdbTlsPort()
+                if (tlsPort != null && tlsPort > 0 && tlsPort != port) add(tlsPort)
             }
-            runCatching { socket.close() }
+            var lastError: IOException? = null
+            for (candidate in candidatePorts) {
+                val socket = Socket()
+                try {
+                    socket.connect(InetSocketAddress(host, candidate), 300)
+                    socket.soTimeout = if (offerKey) 4_000 else 2_500
+                    val conn = LocalAdbConn(socket, socket.getInputStream(), socket.getOutputStream(), host, candidate)
+                    if (conn.handshake(key, offerKey, promptMillis)) return conn
+                    runCatching { conn.close() }
+                } catch (e: IOException) {
+                    runCatching { socket.close() }
+                    lastError = e
+                }
+            }
+            if (lastError != null) throw lastError
             return null
         }
+
+        private fun readAdbTlsPort(): Int? = runCatching {
+            val cls = Class.forName("android.os.SystemProperties")
+            val get = cls.getMethod("get", String::class.java, String::class.java)
+            val raw = (get.invoke(null, "service.adb.tls.port", "") as? String).orEmpty().trim()
+            raw.toIntOrNull()?.takeIf { it in 1024..65535 }
+        }.getOrNull()
     }
 }
 
@@ -471,11 +517,13 @@ private class AdbFrame(
     companion object {
         const val CNXN = 0x4e584e43
         const val AUTH = 0x48545541
+        const val STLS = 0x534c5453
         const val OPEN = 0x4e45504f
         const val OKAY = 0x59414b4f
         const val CLSE = 0x45534c43
         const val WRTE = 0x45545257
         const val VERSION = 0x01000001
+        const val STLS_VERSION = 0x01000000
         const val MAX_DATA = 1024 * 1024
         const val AUTH_TOKEN = 1
         const val AUTH_SIGNATURE = 2
@@ -520,6 +568,9 @@ private class AdbFrame(
 }
 
 private class LocalAdbKey(private val pair: KeyPair) {
+    @Volatile
+    private var cachedSslContext: SSLContext? = null
+
     fun sign(token: ByteArray): ByteArray = Signature.getInstance("NONEwithRSA").run {
         initSign(pair.private)
         update(SHA1_DIGEST_INFO)
@@ -530,6 +581,10 @@ private class LocalAdbKey(private val pair: KeyPair) {
     fun publicKeyLine(name: String): ByteArray {
         val encoded = Base64.getEncoder().encodeToString(androidPublicKey(pair.public as RSAPublicKey))
         return "$encoded $name\u0000".toByteArray(Charsets.US_ASCII)
+    }
+
+    fun sslContext(): SSLContext = cachedSslContext ?: synchronized(this) {
+        cachedSslContext ?: buildSslContext(pair).also { cachedSslContext = it }
     }
 
     companion object {
@@ -584,6 +639,92 @@ private class LocalAdbKey(private val pair: KeyPair) {
             repeat(WORDS) { i -> buf.putInt(rr.shiftRight(i * Int.SIZE_BITS).toInt()) }
             buf.putInt(key.publicExponent.toInt())
             return buf.array()
+        }
+
+        internal fun buildSelfSignedCertificate(pair: KeyPair): X509Certificate {
+            val sha256RsaAlgId = derSeq(
+                derOid(byteArrayOf(0x2a, 0x86.toByte(), 0x48, 0x86.toByte(), 0xf7.toByte(), 0x0d, 0x01, 0x01, 0x0b)),
+                byteArrayOf(0x05, 0x00),
+            )
+            val cnAttr = derSeq(
+                derOid(byteArrayOf(0x55, 0x04, 0x03)),
+                derTag(0x0c, "aether".toByteArray(Charsets.UTF_8)),
+            )
+            val name = derSeq(derTag(0x31, cnAttr))
+            val validity = derSeq(
+                derTag(0x17, "200101000000Z".toByteArray(Charsets.US_ASCII)),
+                derTag(0x17, "491231235959Z".toByteArray(Charsets.US_ASCII)),
+            )
+            val tbsCert = derSeq(
+                derTag(0xa0, derTag(0x02, byteArrayOf(0x02))), // v3
+                derTag(0x02, byteArrayOf(0x01)), // serial = 1
+                sha256RsaAlgId,
+                name,
+                validity,
+                name,
+                pair.public.encoded,
+            )
+            val sig = Signature.getInstance("SHA256withRSA").run {
+                initSign(pair.private)
+                update(tbsCert)
+                sign()
+            }
+            val certDer = derSeq(
+                tbsCert,
+                sha256RsaAlgId,
+                derBitString(sig),
+            )
+            return CertificateFactory.getInstance("X.509")
+                .generateCertificate(ByteArrayInputStream(certDer)) as X509Certificate
+        }
+
+        private fun buildSslContext(pair: KeyPair): SSLContext {
+            val cert = buildSelfSignedCertificate(pair)
+            val ks = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
+                load(null, null)
+                setKeyEntry("adb", pair.private, CharArray(0), arrayOf(cert))
+            }
+            val kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply {
+                init(ks, CharArray(0))
+            }
+            val trustLocal = arrayOf<TrustManager>(
+                object : X509TrustManager {
+                    override fun checkClientTrusted(chain: Array<X509Certificate>?, authType: String?) = Unit
+                    override fun checkServerTrusted(chain: Array<X509Certificate>?, authType: String?) = Unit
+                    override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+                },
+            )
+            val ctx = runCatching { SSLContext.getInstance("TLSv1.3") }.getOrElse { SSLContext.getInstance("TLS") }
+            ctx.init(kmf.keyManagers, trustLocal, SecureRandom())
+            return ctx
+        }
+
+        private fun derOid(bytes: ByteArray): ByteArray = derTag(0x06, bytes)
+        private fun derBitString(bytes: ByteArray): ByteArray = derTag(0x03, byteArrayOf(0x00) + bytes)
+        private fun derSeq(vararg parts: ByteArray): ByteArray {
+            val out = ByteArrayOutputStream()
+            for (p in parts) out.write(p)
+            return derTag(0x30, out.toByteArray())
+        }
+
+        private fun derTag(tag: Int, content: ByteArray): ByteArray {
+            val out = ByteArrayOutputStream()
+            out.write(tag)
+            val len = content.size
+            when {
+                len < 0x80 -> out.write(len)
+                len <= 0xff -> {
+                    out.write(0x81)
+                    out.write(len)
+                }
+                else -> {
+                    out.write(0x82)
+                    out.write((len shr 8) and 0xff)
+                    out.write(len and 0xff)
+                }
+            }
+            out.write(content)
+            return out.toByteArray()
         }
     }
 }

@@ -55,21 +55,23 @@ import dev.xdark.aethertv.ui.theme.TvOsTypography
 import kotlinx.coroutines.delay
 
 private val FocusedSheenBrush = Brush.linearGradient(
-    0.0f to Color(0x42FFFFFF),
-    0.36f to Color(0x14FFFFFF),
-    0.65f to Color.Transparent,
-    1.0f to Color(0x18FFFFFF),
+    0.0f to Color(0x2AFFFFFF),
+    0.34f to Color(0x0AFFFFFF),
+    0.62f to Color.Transparent,
+    1.0f to Color(0x0CFFFFFF),
 )
 
+// Apple tvOS Liquid Glass edge: delicate luminous top highlight, never a thick sticker border
 private val FocusedRimBrush = Brush.verticalGradient(
-    0.0f to Color(0xD8FFFFFF),
-    0.45f to Color(0x52FFFFFF),
-    1.0f to Color(0x90FFFFFF),
+    0.0f to Color(0xBAFFFFFF),
+    0.30f to Color(0x38FFFFFF),
+    0.78f to Color(0x1EFFFFFF),
+    1.0f to Color(0x5EFFFFFF),
 )
 
 private val UnfocusedRimBrush = Brush.verticalGradient(
-    0.0f to Color(0x2EFFFFFF),
-    1.0f to Color(0x10FFFFFF),
+    0.0f to Color(0x26FFFFFF),
+    1.0f to Color(0x0EFFFFFF),
 )
 
 /**
@@ -110,8 +112,9 @@ fun TvOsAppCard(
     }
 
     val density = LocalDensity.current
-    val liftTargetPx = with(density) { (if (isMoving) -8 else -4).dp.toPx() }
+    val liftTargetPx = with(density) { (if (isMoving) -7 else -3).dp.toPx() }
     val labelOffsetTargetPx = with(density) { 5.dp.toPx() }
+    val shadowTargetPx = with(density) { (if (isMoving) 22 else if (isFocused) 16 else 0).dp.toPx() }
 
     val jiggleAngleState = if (isMoving) {
         val inf = rememberInfiniteTransition(label = "tvosJiggle")
@@ -132,29 +135,29 @@ fun TvOsAppCard(
         targetValue = when {
             isMoving -> 1.15f
             isPressed -> 1.04f
-            isFocused -> 1.12f
+            isFocused -> 1.13f
             else -> 1.0f
         },
-        animationSpec = TvOsTokens.focusSpring(),
+        animationSpec = TvOsTokens.focusTween(isFocused || isMoving),
         label = "cardScale",
     )
 
     val liftPxState = animateFloatAsState(
         targetValue = if (isFocused || isMoving) liftTargetPx else 0f,
-        animationSpec = TvOsTokens.focusSpring(),
+        animationSpec = TvOsTokens.focusTween(isFocused || isMoving),
         label = "cardLift",
     )
 
     val labelOffsetPxState = animateFloatAsState(
         targetValue = if (isFocused || isMoving) labelOffsetTargetPx else 0f,
-        animationSpec = TvOsTokens.focusSpring(),
+        animationSpec = TvOsTokens.focusTween(isFocused || isMoving),
         label = "labelOffset",
     )
 
-    val glowAlphaState = animateFloatAsState(
-        targetValue = if (isMoving) 0.72f else if (isFocused) 0.46f else 0f,
-        animationSpec = tween(durationMillis = 190),
-        label = "glowAlpha",
+    val shadowElevationPxState = animateFloatAsState(
+        targetValue = shadowTargetPx,
+        animationSpec = TvOsTokens.focusTween(isFocused || isMoving),
+        label = "cardShadowElevation",
     )
 
     val labelAlphaState = animateFloatAsState(
@@ -174,8 +177,8 @@ fun TvOsAppCard(
 
     val cardBgBrush = remember(secondaryColor) {
         Brush.linearGradient(
-            0.0f to secondaryColor,
-            1.0f to Color(0xFF0E121D),
+            0.0f to TvOsColors.TileSlateTop,
+            1.0f to TvOsColors.TileSlateBottom,
         )
     }
     val sideloadBgBrush = remember(accentColor, secondaryColor) {
@@ -247,37 +250,26 @@ fun TvOsAppCard(
                     scaleY = s
                     translationY = liftPxState.value
                     rotationZ = jiggleAngleState?.value ?: 0f
-                }
-                .drawBehind {
-                    val glow = glowAlphaState.value
-                    if (glow > 0.01f) {
-                        val cr = cornerRadius.toPx()
-                        // Fast flat-color layered elevation halo (zero per-frame RadialGradient shader on TV GPU)
-                        val outer = 10.dp.toPx()
-                        drawRoundRect(
-                            color = accentColor.copy(alpha = glow * 0.26f),
-                            topLeft = Offset(-outer, -outer * 0.35f),
-                            size = Size(size.width + outer * 2f, size.height + outer * 1.65f),
-                            cornerRadius = CornerRadius(cr + outer),
-                        )
-                        val inner = 4.dp.toPx()
-                        drawRoundRect(
-                            color = Color.Black.copy(alpha = glow * 0.65f),
-                            topLeft = Offset(-inner, inner * 0.8f),
-                            size = Size(size.width + inner * 2f, size.height + inner * 1.4f),
-                            cornerRadius = CornerRadius(cr + inner),
-                        )
+                    val elev = shadowElevationPxState.value
+                    if (elev > 0.5f) {
+                        shadowElevation = elev
+                        this.shape = shape
+                        clip = false
+                        ambientShadowColor = Color(0x80000000)
+                        spotShadowColor = Color(0xCC000000)
+                    } else {
+                        shadowElevation = 0f
                     }
                 }
                 .clip(shape)
                 .background(cardBgBrush)
                 .drawWithContent {
                     drawContent()
-                    val cr = CornerRadius(cornerRadius.toPx())
                     if (isFocused || isMoving) {
                         drawRect(brush = FocusedSheenBrush)
                     }
-                    val strokePx = (if (isMoving) 2.5.dp else if (isFocused) 1.5.dp else 0.75.dp).toPx()
+                    val strokePx = (if (isMoving) 2.dp else if (isFocused) 1.15.dp else 0.75.dp).toPx()
+                    val cr = CornerRadius((cornerRadius.toPx() - strokePx / 2f).coerceAtLeast(0f))
                     if (isMoving) {
                         drawRoundRect(
                             color = Color.White,

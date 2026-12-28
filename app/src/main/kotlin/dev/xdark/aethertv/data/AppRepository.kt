@@ -86,6 +86,22 @@ class AppRepository(private val context: Context) {
             )
         }
 
+        val displayLabel = cleanLabel(pkg, label)
+        val brandTile = CuratedArtwork.createCuratedBrandTile(context, pkg)
+        if (brandTile != null) {
+            val (accent, secondary) = extractColors(brandTile, pkg)
+            return LauncherApp(
+                packageName = pkg,
+                activityName = activityInfo.name,
+                label = displayLabel,
+                isTvBanner = true,
+                artwork = brandTile,
+                accentColor = accent,
+                secondaryColor = secondary,
+                isSystemNoise = isNoise,
+            )
+        }
+
         val bannerDrawable = runCatching {
             activityInfo.loadBanner(pm) ?: activityInfo.applicationInfo.loadBanner(pm)
         }.getOrNull()
@@ -104,7 +120,6 @@ class AppRepository(private val context: Context) {
         }
 
         val (accent, secondary) = extractColors(rawBitmap, pkg)
-        val displayLabel = cleanLabel(pkg, label)
         // Generate studio tvOS banner for apps that lack a widescreen TV banner
         val finalBitmap = if (isBanner) {
             rawBitmap

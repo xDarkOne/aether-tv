@@ -1,6 +1,7 @@
 package dev.xdark.aethertv
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
@@ -15,6 +16,8 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import dev.xdark.aethertv.platform.DevicePlatform
 import dev.xdark.aethertv.platform.JmgoAccessibilityController
+import dev.xdark.aethertv.platform.JmgoStrLifecycleGuard
+import dev.xdark.aethertv.platform.JmgoVoiceAssistantGuard
 import dev.xdark.aethertv.ui.home.HomeScreen
 import dev.xdark.aethertv.ui.home.LauncherViewModel
 import dev.xdark.aethertv.ui.theme.TvOsTheme
@@ -55,15 +58,18 @@ class MainActivity : ComponentActivity() {
                 AccessibilityHealer.bootstrapPermissionsViaAdbAsync(this)
             }
         } else {
-            AetherHealJob.cancelAll(this)
             if (DevicePlatform.isJmgo(this)) {
-                val wantOverride = runCatching {
-                    val f = java.io.File(filesDir, "aether_prefs.json")
-                    if (f.isFile) org.json.JSONObject(f.readText()).optBoolean("jmgoOverrideLauncher", false) else false
-                }.getOrDefault(false)
+                JmgoStrLifecycleGuard.install(this)
+                val wantOverride = JmgoAccessibilityController.isLauncherOverrideEnabled(this)
                 if (wantOverride) {
-                    JmgoAccessibilityController.syncState(this, wantEnabled = true)
+                    AetherHealJob.schedulePeriodic(this)
+                    JmgoAccessibilityController.ensureBoundAsync(this, delayMs = 300L)
+                    JmgoVoiceAssistantGuard.syncSuppressionAsync(this, suppress = true)
+                } else {
+                    AetherHealJob.cancelAll(this)
                 }
+            } else {
+                AetherHealJob.cancelAll(this)
             }
         }
         handleIncomingIntent(intent)
@@ -86,6 +92,12 @@ class MainActivity : ComponentActivity() {
         hideSystemBars()
         if (DevicePlatform.isVidda(this) && !AccessibilityHealer.isDisabledByUser(this)) {
             AccessibilityHealer.ensureRunningAsync(this, delayMs = 1_500L)
+        } else if (DevicePlatform.isJmgo(this)) {
+            JmgoStrLifecycleGuard.install(this)
+            if (JmgoAccessibilityController.isLauncherOverrideEnabled(this)) {
+                JmgoAccessibilityController.ensureBoundAsync(this, delayMs = 500L)
+                JmgoVoiceAssistantGuard.syncSuppressionAsync(this, suppress = true)
+            }
         }
         viewModel.onHomeResumed()
         viewModel.refreshInputs()
@@ -130,6 +142,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    @SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (DevicePlatform.isJmgo(this) && event.keyCode == KEYCODE_JMGO_VOICE) {
             if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {

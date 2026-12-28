@@ -296,60 +296,60 @@ class WallpaperRepository(private val context: Context) {
      * Generates a silky frosted-glass backdrop bitmap on Android 11 (API 30) without RenderEffect.
      * Downscales to 160x90 and applies a fast 2-pass box blur, taking <4ms off the main thread.
      */
-    private fun fastBlurDownscaled(source: Bitmap, radius: Int = 8): Bitmap {
-        val w = 160
-        val h = 90
-        val scaled = Bitmap.createScaledBitmap(source, w, h, true)
-        val pixels = IntArray(w * h)
-        scaled.getPixels(pixels, 0, w, 0, 0, w, h)
-        val temp = IntArray(w * h)
+    companion object {
+        private const val CACHE_TTL_MS = 6 * 60 * 60 * 1000L
 
-        repeat(2) {
-            for (y in 0 until h) {
-                val rowOffset = y * w
-                for (x in 0 until w) {
-                    var r = 0
-                    var g = 0
-                    var b = 0
-                    var count = 0
-                    val start = (x - radius).coerceAtLeast(0)
-                    val end = (x + radius).coerceAtMost(w - 1)
-                    for (kx in start..end) {
-                        val p = pixels[rowOffset + kx]
-                        r += (p shr 16) and 0xFF
-                        g += (p shr 8) and 0xFF
-                        b += p and 0xFF
-                        count++
-                    }
-                    temp[rowOffset + x] = (0xFF shl 24) or ((r / count) shl 16) or ((g / count) shl 8) or (b / count)
-                }
-            }
-            for (x in 0 until w) {
+        fun fastBlurDownscaled(source: Bitmap, radius: Int = 8): Bitmap {
+            val w = 160
+            val h = 90
+            val scaled = Bitmap.createScaledBitmap(source, w, h, true)
+            val pixels = IntArray(w * h)
+            scaled.getPixels(pixels, 0, w, 0, 0, w, h)
+            val temp = IntArray(w * h)
+
+            repeat(2) {
                 for (y in 0 until h) {
-                    var r = 0
-                    var g = 0
-                    var b = 0
-                    var count = 0
-                    val start = (y - radius).coerceAtLeast(0)
-                    val end = (y + radius).coerceAtMost(h - 1)
-                    for (ky in start..end) {
-                        val p = temp[ky * w + x]
-                        r += (p shr 16) and 0xFF
-                        g += (p shr 8) and 0xFF
-                        b += p and 0xFF
-                        count++
+                    val rowOffset = y * w
+                    for (x in 0 until w) {
+                        var r = 0
+                        var g = 0
+                        var b = 0
+                        var count = 0
+                        val start = (x - radius).coerceAtLeast(0)
+                        val end = (x + radius).coerceAtMost(w - 1)
+                        for (kx in start..end) {
+                            val p = pixels[rowOffset + kx]
+                            r += (p shr 16) and 0xFF
+                            g += (p shr 8) and 0xFF
+                            b += p and 0xFF
+                            count++
+                        }
+                        temp[rowOffset + x] = (0xFF shl 24) or ((r / count) shl 16) or ((g / count) shl 8) or (b / count)
                     }
-                    pixels[y * w + x] = (0xFF shl 24) or ((r / count) shl 16) or ((g / count) shl 8) or (b / count)
+                }
+                for (x in 0 until w) {
+                    for (y in 0 until h) {
+                        var r = 0
+                        var g = 0
+                        var b = 0
+                        var count = 0
+                        val start = (y - radius).coerceAtLeast(0)
+                        val end = (y + radius).coerceAtMost(h - 1)
+                        for (ky in start..end) {
+                            val p = temp[ky * w + x]
+                            r += (p shr 16) and 0xFF
+                            g += (p shr 8) and 0xFF
+                            b += p and 0xFF
+                            count++
+                        }
+                        pixels[y * w + x] = (0xFF shl 24) or ((r / count) shl 16) or ((g / count) shl 8) or (b / count)
+                    }
                 }
             }
+            val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            out.setPixels(pixels, 0, w, 0, 0, w, h)
+            if (scaled != source) scaled.recycle()
+            return out
         }
-        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        out.setPixels(pixels, 0, w, 0, 0, w, h)
-        if (scaled != source) scaled.recycle()
-        return out
-    }
-
-    private companion object {
-        const val CACHE_TTL_MS = 6 * 60 * 60 * 1000L
     }
 }

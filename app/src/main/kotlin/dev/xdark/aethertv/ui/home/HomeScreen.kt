@@ -56,9 +56,11 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.onKeyEvent
@@ -149,11 +151,11 @@ fun HomeScreen(
     val density = LocalDensity.current
     val gridRevealScrollPx = with(density) { 296.dp.roundToPx() }
 
-    val blurredBackdrop: ImageBitmap? = remember(state.wallpaperPreset, state.bingWallpaper) {
-        if (state.wallpaperPreset == WallpaperPreset.AERIAL_BING) {
-            state.bingWallpaper?.blurredImage
-        } else {
-            null
+    val blurredBackdrop: ImageBitmap? = remember(state.wallpaperPreset, state.bingWallpaper, state.activeCinemaScene) {
+        when (state.wallpaperPreset) {
+            WallpaperPreset.AERIAL_BING -> state.bingWallpaper?.blurredImage
+            WallpaperPreset.CINEMA_SCENES -> state.activeCinemaScene?.wallpaper?.blurredImage ?: state.bingWallpaper?.blurredImage
+            else -> null
         }
     }
 
@@ -466,6 +468,8 @@ fun HomeScreen(
                 isScrolledIntoGrid = isScrolledIntoGrid,
                 dimForOverlay = state.hasAnyModalOpen,
                 aerialVideoUri = if (state.isScreensaverOpen || activeTopShelf != null) null else state.activeAerialVideo.uri,
+                cinemaScene = if (state.isScreensaverOpen || activeTopShelf != null) null else state.activeCinemaScene,
+                onAdvanceCinemaScene = { viewModel.advanceCinemaScene(preferTrailer = state.focusedApp?.packageName == "top.rootu.lampa") },
                 suppressBrandHero = activeTopShelf != null,
             )
 
@@ -496,6 +500,17 @@ fun HomeScreen(
                     ) {
                     item(key = "hero_and_dock") {
                         var isDockAddFocused by remember { mutableStateOf(false) }
+                        var isHeaderFocused by remember { mutableStateOf(false) }
+                        val dockDimAlpha by animateFloatAsState(
+                            targetValue = if (isHeaderFocused) 0.80f else 1.0f,
+                            animationSpec = tween(160),
+                            label = "dockHeaderDimAlpha",
+                        )
+                        val showUnderDockCaption = activeTopShelf == null &&
+                            !state.isControlCenterOpen &&
+                            !isHeaderFocused &&
+                            !isScrolledIntoGrid &&
+                            (state.focusedInDock || isDockAddFocused)
                         Column(modifier = Modifier.fillMaxWidth()) {
                             TopShelfZone(
                                 focusedApp = state.focusedApp,
@@ -504,11 +519,9 @@ fun HomeScreen(
                                 activeTopShelf = activeTopShelf,
                                 posterStyle = state.posterStyle,
                                 isTopShelfFocused = state.focusedInTopShelf,
-                                showCenteredLabel = activeTopShelf == null &&
-                                    state.wallpaperPreset != WallpaperPreset.DYNAMIC_TVOS &&
-                                    !state.isControlCenterOpen,
                                 showStatusPill = !state.isControlCenterOpen,
                                 timeText = state.timeText,
+                                headerDateText = state.shortDateText,
                                 appUpdateState = state.appUpdateState,
                                 blurredBackdrop = blurredBackdrop,
                                 rootWidthPx = rootW,
@@ -516,6 +529,7 @@ fun HomeScreen(
                                 statusPillFocus = statusPillFocus,
                                 topShelfFirstFocus = topShelfFirstFocus,
                                 firstDockFocus = activeDockFocus,
+                                onHeaderFocusChanged = { isHeaderFocused = it },
                                 onTopShelfCardFocused = viewModel::onTopShelfCardFocused,
                                 onTopShelfCardClick = viewModel::launchMediaCard,
                                 onOpenControlCenter = viewModel::openControlCenter,
@@ -533,6 +547,7 @@ fun HomeScreen(
                                 rootHeightPx = rootH,
                                 upTargetFocusRequester = if (activeTopShelf != null) topShelfFirstFocus else statusPillFocus,
                                 isAddFocused = isDockAddFocused,
+                                dockAlpha = dockDimAlpha,
                                 onAddFocusChanged = { focused ->
                                     isDockAddFocused = focused
                                     if (focused) viewModel.onDockUtilityFocused()
@@ -546,13 +561,22 @@ fun HomeScreen(
                                 },
                                 onAddClick = { viewModel.openAllApps(AllAppsMode.DOCK_PICKER) },
                             )
+
+                            DockTrackingCaption(
+                                visible = showUnderDockCaption,
+                                label = if (isDockAddFocused) "Добавить в Dock" else state.focusedApp?.label.orEmpty(),
+                                appsCount = state.dockApps.size,
+                                focusedSlotIndex = if (isDockAddFocused) state.dockApps.size else lastFocusedDockIndex,
+                                isAddFocused = isDockAddFocused,
+                                rootWidthPx = rootW,
+                            )
                         }
                     }
 
                     // Peeking App Grid (right below Dock for classic tvOS geometry!)
                     if (gridRows.isNotEmpty()) {
                         item(key = "grid_spacer") {
-                            Spacer(modifier = Modifier.height(22.dp))
+                            Spacer(modifier = Modifier.height(6.dp))
                         }
                     }
 
@@ -634,6 +658,7 @@ fun HomeScreen(
             ControlCenterOverlay(
                 visible = state.isControlCenterOpen,
                 isViddaDevice = state.isViddaDevice,
+                isJmgoDevice = state.platform == dev.xdark.aethertv.platform.ProjectorPlatform.JMGO,
                 platformName = state.platform.displayName,
                 timeText = state.timeText,
                 weather = state.weather,
@@ -652,6 +677,7 @@ fun HomeScreen(
                 cecVolumeOsdEnabled = state.cecVolumeOsdEnabled,
                 thermalHudEnabled = state.thermalHudEnabled,
                 thermalHudPosition = state.thermalHudPosition,
+                jmgoSettingsTranslateEnabled = state.jmgoSettingsTranslateEnabled,
                 isAetherSystemImeActive = state.isAetherSystemImeActive,
                 useInlineKeyboard = state.useInlineKeyboard,
                 autoSleepMinutes = state.autoSleepMinutes,
@@ -693,6 +719,7 @@ fun HomeScreen(
                 onToggleCecVolumeOsd = viewModel::toggleCecVolumeOsd,
                 onToggleThermalHud = viewModel::toggleThermalHud,
                 onCycleThermalHudPosition = viewModel::cycleThermalHudPosition,
+                onToggleJmgoSettingsTranslate = viewModel::toggleJmgoSettingsTranslate,
                 onToggleSystemKeyboard = viewModel::toggleSystemKeyboard,
                 onToggleInlineKeyboard = viewModel::toggleInlineKeyboard,
                 onCycleAutoSleepMinutes = viewModel::cycleAutoSleepMinutes,
@@ -1053,6 +1080,7 @@ fun HomeScreen(
                 visible = state.isScreensaverOpen,
                 preset = state.wallpaperPreset,
                 bingWallpaper = state.bingWallpaper,
+                cinemaScene = state.activeCinemaScene,
                 useAerialVideo = state.useAerialVideoScreensaver,
                 aerialVideo = state.activeAerialVideo,
                 aerialAutoRotateMinutes = state.aerialAutoRotateMinutes,
@@ -1062,6 +1090,7 @@ fun HomeScreen(
                 weather = state.weather,
                 nowPlaying = state.nowPlaying,
                 onCycleAerialVideo = { viewModel.cycleAerialVideo() },
+                onAdvanceCinemaScene = { viewModel.advanceCinemaScene() },
                 onPlayPause = viewModel::playPauseMedia,
                 onSkipNext = viewModel::skipNextMedia,
                 onDismiss = viewModel::closeScreensaver,
@@ -1134,9 +1163,9 @@ private fun TopShelfZone(
     activeTopShelf: TopShelfPresentation?,
     posterStyle: PosterStyle,
     isTopShelfFocused: Boolean,
-    showCenteredLabel: Boolean,
     showStatusPill: Boolean,
     timeText: String,
+    headerDateText: String,
     appUpdateState: AppUpdateState,
     blurredBackdrop: ImageBitmap?,
     rootWidthPx: Float,
@@ -1144,12 +1173,18 @@ private fun TopShelfZone(
     statusPillFocus: FocusRequester,
     topShelfFirstFocus: FocusRequester,
     firstDockFocus: FocusRequester,
+    onHeaderFocusChanged: (Boolean) -> Unit,
     onTopShelfCardFocused: (MediaCard) -> Unit,
     onTopShelfCardClick: (MediaCard) -> Unit,
     onOpenControlCenter: () -> Unit,
     onTriggerAppUpdate: () -> Unit,
 ) {
     val updatePillFocus = remember { FocusRequester() }
+    var updatePillFocused by remember { mutableStateOf(false) }
+    var controlBtnFocused by remember { mutableStateOf(false) }
+    LaunchedEffect(updatePillFocused, controlBtnFocused) {
+        onHeaderFocusChanged(updatePillFocused || controlBtnFocused)
+    }
     val showUpdatePill = appUpdateState is AppUpdateState.Available ||
         appUpdateState is AppUpdateState.Downloading ||
         appUpdateState is AppUpdateState.Installing
@@ -1158,11 +1193,17 @@ private fun TopShelfZone(
         animationSpec = tween(160),
         label = "statusPillAlpha",
     )
+    val density = LocalDensity.current
+    val clockNudgePx by animateFloatAsState(
+        targetValue = if (controlBtnFocused) with(density) { (-7).dp.toPx() } else 0f,
+        animationSpec = TvOsTokens.focusTween(controlBtnFocused),
+        label = "headerClockNudge",
+    )
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(358.dp),
+            .height(344.dp),
     ) {
         // Live tvOS Interactive Top Shelf Deck (when media content is available)
         if (activeTopShelf != null) {
@@ -1179,13 +1220,13 @@ private fun TopShelfZone(
             )
         }
 
-        // Authentic compact tvOS 27 Liquid Glass Clock & subtle Update Available Pill
+        // SHIELD Cinema floating Header: shadowed Date + Clock + circular frosted Control Center button
         Row(
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .padding(top = 18.dp, end = 24.dp)
+                .padding(top = 20.dp, end = 28.dp)
                 .graphicsLayer { alpha = pillAlpha },
         ) {
             if (showUpdatePill) {
@@ -1194,6 +1235,7 @@ private fun TopShelfZone(
                     blurredBackdrop = blurredBackdrop,
                     rootWidthPx = rootWidthPx,
                     rootHeightPx = rootHeightPx,
+                    onFocusStateChanged = { updatePillFocused = it },
                     onClick = onTriggerAppUpdate,
                     modifier = Modifier
                         .focusRequester(updatePillFocus)
@@ -1206,11 +1248,27 @@ private fun TopShelfZone(
                 )
             }
 
-            CompactTvOsStatusPill(
-                timeText = timeText,
-                blurredBackdrop = blurredBackdrop,
-                rootWidthPx = rootWidthPx,
-                rootHeightPx = rootHeightPx,
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.graphicsLayer { translationX = clockNudgePx },
+            ) {
+                if (headerDateText.isNotBlank()) {
+                    Text(
+                        text = headerDateText,
+                        style = TvOsTypography.HeaderDate,
+                        maxLines = 1,
+                    )
+                }
+                Text(
+                    text = timeText,
+                    style = TvOsTypography.HeaderClock,
+                    maxLines = 1,
+                )
+            }
+
+            ShieldCircularControlButton(
+                onFocusStateChanged = { controlBtnFocused = it },
                 onClick = onOpenControlCenter,
                 modifier = Modifier
                     .focusRequester(statusPillFocus)
@@ -1222,45 +1280,6 @@ private fun TopShelfZone(
                     },
             )
         }
-
-        // Delicate centered tvOS 27 cue right above the Liquid Glass Dock (shown in pure wallpaper mode)
-        if (showCenteredLabel) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 12.dp),
-            ) {
-                AnimatedContent(
-                    targetState = when {
-                        !focusedInDock -> ""
-                        isDockAddFocused -> "Добавить в Dock"
-                        else -> focusedApp?.label.orEmpty()
-                    },
-                    transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(120)) },
-                    label = "centeredDockHint",
-                ) { label ->
-                    if (label.isNotBlank()) {
-                        Text(
-                            text = label,
-                            color = Color(0xE8FFFFFF),
-                            style = TvOsTypography.CardLabel.copy(
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium,
-                                letterSpacing = 0.25.sp,
-                                shadow = Shadow(
-                                    color = Color(0xB3000000),
-                                    offset = Offset(0f, 1.5f),
-                                    blurRadius = 8f,
-                                ),
-                            ),
-                            textAlign = TextAlign.Center,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -1270,6 +1289,7 @@ private fun CompactUpdateAvailablePill(
     blurredBackdrop: ImageBitmap?,
     rootWidthPx: Float,
     rootHeightPx: Float,
+    onFocusStateChanged: (Boolean) -> Unit,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1278,11 +1298,11 @@ private fun CompactUpdateAvailablePill(
 
     val scaleState = animateFloatAsState(
         targetValue = if (focused) 1.07f else 1.0f,
-        animationSpec = TvOsTokens.focusSpring(),
+        animationSpec = TvOsTokens.focusTween(focused),
         label = "updatePillScale",
     )
     val textColor by animateColorAsState(
-        targetValue = if (focused) Color(0xFF0A0D14) else Color(0xF0FFFFFF),
+        targetValue = if (focused) TvOsColors.FocusedInk else Color(0xF0FFFFFF),
         animationSpec = tween(140),
         label = "updatePillText",
     )
@@ -1308,6 +1328,7 @@ private fun CompactUpdateAvailablePill(
             }
             .onFocusChanged {
                 focused = it.isFocused
+                onFocusStateChanged(it.isFocused)
                 if (!it.isFocused) sawDown = false
             }
             .onPreviewKeyEvent { ev ->
@@ -1338,7 +1359,7 @@ private fun CompactUpdateAvailablePill(
                 modifier = Modifier
                     .matchParentSize()
                     .clip(pillShape)
-                    .background(Color(0xF5F5F8FD))
+                    .background(TvOsTokens.FocusedPorcelainBrush)
                     .border(1.2.dp, Color.White, pillShape),
             )
         } else {
@@ -1380,11 +1401,8 @@ private fun CompactUpdateAvailablePill(
 }
 
 @Composable
-private fun CompactTvOsStatusPill(
-    timeText: String,
-    blurredBackdrop: ImageBitmap?,
-    rootWidthPx: Float,
-    rootHeightPx: Float,
+private fun ShieldCircularControlButton(
+    onFocusStateChanged: (Boolean) -> Unit,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1392,31 +1410,30 @@ private fun CompactTvOsStatusPill(
     var sawDown by remember { mutableStateOf(false) }
 
     val scaleState = animateFloatAsState(
-        targetValue = if (focused) 1.07f else 1.0f,
-        animationSpec = TvOsTokens.focusSpring(),
-        label = "compactPillScale",
+        targetValue = if (focused) 1.155f else 1.0f,
+        animationSpec = TvOsTokens.focusTween(focused),
+        label = "shieldHeaderBtnScale",
     )
-    val textColor by animateColorAsState(
-        targetValue = if (focused) Color(0xFF0A0D14) else TvOsColors.TextPrimary,
-        animationSpec = tween(140),
-        label = "compactPillText",
-    )
-    val badgeBg by animateColorAsState(
-        targetValue = if (focused) Color(0x1F0A0D14) else Color(0x38FFFFFF),
-        animationSpec = tween(140),
-        label = "compactBadgeBg",
-    )
-    val pillShape = remember { RoundedCornerShape(50) }
+    val restingBg = remember {
+        Brush.verticalGradient(
+            0.0f to Color(0x79616E78),
+            1.0f to Color(0x68111823),
+        )
+    }
 
     Box(
+        contentAlignment = Alignment.Center,
         modifier = modifier
+            .size(40.dp)
             .graphicsLayer {
                 val s = scaleState.value
                 scaleX = s
                 scaleY = s
+                transformOrigin = TransformOrigin(1.0f, 0.5f)
             }
             .onFocusChanged {
                 focused = it.isFocused
+                onFocusStateChanged(it.isFocused)
                 if (!it.isFocused) sawDown = false
             }
             .onPreviewKeyEvent { ev ->
@@ -1442,52 +1459,78 @@ private fun CompactTvOsStatusPill(
             }
             .focusable(),
     ) {
-        if (focused) {
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .clip(pillShape)
-                    .background(Color(0xF5F5F8FD))
-                    .border(1.2.dp, Color.White, pillShape),
-            )
-        } else {
-            LiquidGlassPanel(
-                shape = pillShape,
-                blurredBackdrop = blurredBackdrop,
-                rootWidthPx = rootWidthPx,
-                rootHeightPx = rootHeightPx,
-                darkTintAlpha = 0.22f,
-                frostAlpha = 0.16f,
-                shadowElevation = 12.dp,
-                borderWidth = 1.dp,
-                modifier = Modifier.matchParentSize(),
-            )
-        }
-
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(start = 13.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(CircleShape)
+                .background(if (focused) TvOsTokens.FocusedPorcelainBrush else restingBg)
+                .then(
+                    if (focused) Modifier
+                    else Modifier.border(1.dp, Color(0x70FFFFFF), CircleShape),
+                ),
         ) {
-            Text(
-                text = timeText,
-                color = textColor,
-                style = TvOsTypography.StatusClock.copy(fontSize = 14.sp),
+            TvOsIcon(
+                symbol = TvOsSymbol.ControlCenter,
+                tint = if (focused) TvOsColors.FocusedInk else Color.White,
+                size = 18.dp,
             )
-            Spacer(modifier = Modifier.width(8.dp))
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(24.dp)
-                    .clip(CircleShape)
-                    .background(badgeBg),
-            ) {
-                TvOsIcon(
-                    symbol = TvOsSymbol.ControlCenter,
-                    tint = textColor,
-                    size = 13.dp,
-                )
-            }
         }
+    }
+}
+
+@Composable
+private fun DockTrackingCaption(
+    visible: Boolean,
+    label: String,
+    appsCount: Int,
+    focusedSlotIndex: Int,
+    isAddFocused: Boolean,
+    rootWidthPx: Float,
+) {
+    val density = LocalDensity.current
+    val fullSixDock = appsCount >= LauncherViewModel.MAX_DOCK_SIZE
+    val stepPx = with(density) { (TvOsTokens.DockCardWidth + TvOsTokens.CardGap).toPx() }
+    val rawOffsetPx = if (fullSixDock) {
+        val visualSlot = if (isAddFocused) 5 else focusedSlotIndex.coerceIn(0, 5)
+        (visualSlot - 2.5f) * stepPx
+    } else {
+        val totalSlots = (appsCount + 1).coerceAtLeast(1)
+        val visualSlot = focusedSlotIndex.coerceIn(0, totalSlots - 1)
+        (visualSlot - (totalSlots - 1) / 2f) * stepPx
+    }
+    val maxOffset = if (rootWidthPx > 0f) rootWidthPx * 0.40f else Float.MAX_VALUE
+    val clampedOffsetPx = rawOffsetPx.coerceIn(-maxOffset, maxOffset)
+
+    val animatedOffsetPx by animateFloatAsState(
+        targetValue = clampedOffsetPx,
+        animationSpec = TvOsTokens.focusTween(true),
+        label = "dockCaptionTrackX",
+    )
+    val captionAlpha by animateFloatAsState(
+        targetValue = if (visible && label.isNotBlank()) 1f else 0f,
+        animationSpec = tween(150),
+        label = "dockCaptionAlpha",
+    )
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(34.dp)
+            .padding(top = 6.dp)
+            .graphicsLayer {
+                alpha = captionAlpha
+                translationX = animatedOffsetPx
+            },
+    ) {
+        Text(
+            text = label,
+            style = TvOsTypography.DockCaption,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -1503,6 +1546,7 @@ private fun AppleTvLiquidGlassDock(
     rootHeightPx: Float,
     upTargetFocusRequester: FocusRequester,
     isAddFocused: Boolean,
+    dockAlpha: Float,
     onAddFocusChanged: (Boolean) -> Unit,
     onAppClick: (LauncherApp) -> Unit,
     onAppLongPress: (LauncherApp) -> Unit,
@@ -1537,7 +1581,8 @@ private fun AppleTvLiquidGlassDock(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 24.dp),
+            .padding(horizontal = 24.dp)
+            .graphicsLayer { alpha = dockAlpha },
         contentAlignment = Alignment.Center,
     ) {
         LiquidGlassPanel(
@@ -1545,10 +1590,10 @@ private fun AppleTvLiquidGlassDock(
             blurredBackdrop = blurredBackdrop,
             rootWidthPx = rootWidthPx,
             rootHeightPx = rootHeightPx,
-            darkTintAlpha = 0.18f,
-            frostAlpha = 0.24f,
+            darkTintAlpha = 0.20f,
+            frostAlpha = 0.22f,
             shadowElevation = 28.dp,
-            borderWidth = 1.35.dp,
+            borderWidth = 1.15.dp,
             modifier = Modifier.fillMaxWidth(),
         ) {
             Box(
@@ -1556,7 +1601,7 @@ private fun AppleTvLiquidGlassDock(
                     .fillMaxWidth()
                     .clip(dockShape)
                     .clipToBounds()
-                    .padding(vertical = 14.dp),
+                    .padding(vertical = 15.dp),
             ) {
                 Row(
                     horizontalArrangement = if (fullSixDock) {

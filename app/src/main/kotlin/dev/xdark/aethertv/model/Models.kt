@@ -128,13 +128,15 @@ enum class WallpaperPreset(
     DYNAMIC_TVOS("dynamic_tvos", "tvOS Top Shelf", "Динамический фон и постеры"),
     AERIAL_BING("aerial_bing", "Фото дня 4K", "4K-пейзаж дня"),
     AERIAL_VIDEO("aerial_video", "Aerial 4K Видео", "Плавный полёт Apple TV"),
+    CINEMA_SCENES("cinema_scenes", "Кино и трейлеры", "Кадры фильмов и трейлеры"),
     TAHOE_TWILIGHT("tahoe_twilight", "Сумерки Тахо", "Глубокий индиго и золото"),
     DEEP_AURORA("deep_aurora", "Северное сияние", "Изумруд и полярная ночь"),
     MIDNIGHT_DUNE("midnight_dune", "Ночные дюны", "Тёплый янтарь и обсидиан"),
     OBSIDIAN_OCEAN("obsidian_ocean", "Глубокий океан", "Холодный сапфир и стекло");
 
     fun next(): WallpaperPreset = when (this) {
-        AERIAL_VIDEO -> AERIAL_BING
+        AERIAL_VIDEO -> CINEMA_SCENES
+        CINEMA_SCENES -> AERIAL_BING
         AERIAL_BING -> DYNAMIC_TVOS
         else -> AERIAL_VIDEO
     }
@@ -301,6 +303,7 @@ data class LauncherPrefs(
     val onboardingCompleted: Boolean = false,
     val remoteServiceDisabledByUser: Boolean = false,
     val jmgoOverrideLauncher: Boolean = false,
+    val jmgoSettingsTranslateEnabled: Boolean = true,
     val showSystemNoise: Boolean = false,
 ) {
     fun effectiveCustomButtons(): List<CustomButtonBinding> =

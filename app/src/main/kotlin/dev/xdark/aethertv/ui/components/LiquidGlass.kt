@@ -29,11 +29,12 @@ private class BoundsHolder {
     var rect: Rect = Rect.Zero
 }
 
+// SHIELD-calibrated luminous rim: crisp top highlight + consistent glass edge all around
 private val LiquidRimBrush = Brush.verticalGradient(
-    0.0f to Color(0x99FFFFFF),
-    0.16f to Color(0x30FFFFFF),
-    0.84f to Color(0x1EFFFFFF),
-    1.0f to Color(0x66FFFFFF),
+    0.0f to Color(0x88FFFFFF),
+    0.22f to Color(0x52FFFFFF),
+    0.78f to Color(0x46FFFFFF),
+    1.0f to Color(0x6CFFFFFF),
 )
 
 /**
@@ -69,18 +70,18 @@ fun LiquidGlassPanel(
     }
 
     val boundsHolder = remember { BoundsHolder() }
-    // Single merged glass gradient (combines depth tint + top/bottom specular frost into 1 GPU pass!)
+    // Single merged sapphire-slate glass gradient (SHIELD optical tone + 3-stop cool frost in 1 GPU pass)
     val combinedGlassBrush = remember(effectiveDark, effectiveFrost) {
-        val topDark = (effectiveDark * 0.72f).coerceIn(0f, 0.90f)
-        val midDark = (effectiveDark * 0.92f).coerceIn(0f, 0.94f)
-        val botDark = (effectiveDark * 1.02f).coerceIn(0f, 0.95f)
-        val topSpec = (effectiveFrost * 1.35f).coerceIn(0f, 0.45f)
-        val botSpec = (effectiveFrost * 0.85f).coerceIn(0f, 0.35f)
+        val topDark = (effectiveDark * 0.78f).coerceIn(0f, 0.88f)
+        val midDark = (effectiveDark * 0.92f).coerceIn(0f, 0.92f)
+        val botDark = (effectiveDark * 1.04f).coerceIn(0f, 0.95f)
+        val topSpec = (effectiveFrost * 1.12f).coerceIn(0f, 0.38f)
+        val midSpec = (effectiveFrost * 0.34f).coerceIn(0f, 0.16f)
+        val botSpec = (effectiveFrost * 0.72f).coerceIn(0f, 0.28f)
         Brush.verticalGradient(
-            0.0f to blendOver(Color.White.copy(alpha = topSpec), Color(0xFF0E1320).copy(alpha = topDark)),
-            0.18f to blendOver(Color.White.copy(alpha = effectiveFrost * 0.42f), Color(0xFF0C101B).copy(alpha = midDark)),
-            0.82f to blendOver(Color.White.copy(alpha = effectiveFrost * 0.28f), Color(0xFF090D16).copy(alpha = botDark)),
-            1.0f to blendOver(Color.White.copy(alpha = botSpec), Color(0xFF080B13).copy(alpha = botDark)),
+            0.0f to blendOver(Color.White.copy(alpha = topSpec), Color(0xFF162432).copy(alpha = topDark)),
+            0.43f to blendOver(Color(0xFFC0C7D2).copy(alpha = midSpec), Color(0xFF121E2C).copy(alpha = midDark)),
+            1.0f to blendOver(Color(0xFFB7C2D5).copy(alpha = botSpec), Color(0xFF0C1420).copy(alpha = botDark)),
         )
     }
 

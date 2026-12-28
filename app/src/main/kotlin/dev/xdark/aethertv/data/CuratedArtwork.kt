@@ -1,6 +1,8 @@
 package dev.xdark.aethertv.data
 
+import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
@@ -8,6 +10,7 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
+import dev.xdark.aethertv.R
 
 /**
  * Generates crisp 320x180 Apple-TV-grade studio gradient banners for sideloaded Android apps
@@ -15,6 +18,47 @@ import android.graphics.Typeface
  * keeping the Home Grid visually cohesive like native tvOS icons.
  */
 object CuratedArtwork {
+
+    private data class BrandTileSpec(
+        val tileResId: Int,
+        val logoResId: Int,
+        val logoWidthFraction: Float,
+    )
+
+    private val brandTiles: Map<String, BrandTileSpec> = mapOf(
+        "top.rootu.lampa" to BrandTileSpec(R.drawable.shield_tile_lampa, R.drawable.shield_logo_lampa, 100f / 264f),
+        "watch.kino" to BrandTileSpec(R.drawable.shield_tile_kinopub, R.drawable.shield_logo_kinopub, 108f / 264f),
+        "innova.films.android.tv" to BrandTileSpec(R.drawable.shield_tile_kinoflex, R.drawable.shield_logo_kinoflex, 176f / 264f),
+        "com.google.android.youtube.tv" to BrandTileSpec(R.drawable.shield_tile_youtube, R.drawable.shield_logo_youtube, 122f / 264f),
+    )
+
+    /** Renders a handcrafted SHIELD-style brand tile + proportional centered logo for flagship TV apps. */
+    fun createCuratedBrandTile(context: Context, packageName: String): Bitmap? {
+        val spec = brandTiles[packageName] ?: return null
+        return runCatching {
+            val opts = BitmapFactory.Options().apply { inScaled = false }
+            val tile = BitmapFactory.decodeResource(context.resources, spec.tileResId, opts) ?: return null
+            val logo = BitmapFactory.decodeResource(context.resources, spec.logoResId, opts)
+            val outW = 396
+            val outH = 237
+            val out = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(out)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+            canvas.drawBitmap(tile, null, RectF(0f, 0f, outW.toFloat(), outH.toFloat()), paint)
+            tile.recycle()
+            if (logo != null) {
+                val targetW = outW * spec.logoWidthFraction
+                val aspect = if (logo.width > 0) logo.height.toFloat() / logo.width.toFloat() else 1f
+                val targetH = (targetW * aspect).coerceAtMost(outH * 0.72f)
+                val finalW = if (aspect > 0f) targetH / aspect else targetW
+                val left = (outW - finalW) / 2f
+                val top = (outH - targetH) / 2f
+                canvas.drawBitmap(logo, null, RectF(left, top, left + finalW, top + targetH), paint)
+                logo.recycle()
+            }
+            out
+        }.getOrNull()
+    }
 
     private data class StyleSpec(
         val topColor: Int,
@@ -46,8 +90,8 @@ object CuratedArtwork {
         val canvas = Canvas(out)
 
         val spec = curatedSpecs[packageName]
-        val cTop = spec?.topColor ?: secondaryColor
-        val cBot = spec?.bottomColor ?: 0xFF0B0E17.toInt()
+        val cTop = spec?.topColor ?: 0xFF283344.toInt()
+        val cBot = spec?.bottomColor ?: 0xFF141E2E.toInt()
         val cAcc = spec?.accentColor ?: accentColor
 
         // Studio vertical/diagonal gradient background

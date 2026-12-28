@@ -1,6 +1,7 @@
 package dev.xdark.aethertv
 
 import android.app.Application
+import android.os.Build
 import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
@@ -13,6 +14,8 @@ import coil3.fetch.Fetcher
 import coil3.fetch.SourceFetchResult
 import coil3.memory.MemoryCache
 import coil3.request.Options
+import dev.xdark.aethertv.platform.DevicePlatform
+import dev.xdark.aethertv.platform.JmgoStrLifecycleGuard
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
@@ -22,6 +25,18 @@ import okio.Buffer
 import okio.Path.Companion.toOkioPath
 
 class AetherApplication : Application(), SingletonImageLoader.Factory {
+
+    override fun onCreate() {
+        super.onCreate()
+        if (isMainProcess() && DevicePlatform.isJmgo(this)) {
+            JmgoStrLifecycleGuard.install(this)
+        }
+    }
+
+    private fun isMainProcess(): Boolean {
+        val procName = if (Build.VERSION.SDK_INT >= 28) getProcessName() else null
+        return procName == null || procName == packageName
+    }
 
     override fun newImageLoader(context: PlatformContext): ImageLoader = ImageLoader.Builder(context)
         .memoryCache { MemoryCache.Builder().maxSizeBytes(64L * 1024 * 1024).build() }

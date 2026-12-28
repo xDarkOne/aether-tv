@@ -1,15 +1,21 @@
 package dev.xdark.aethertv.vidda
 
 import android.content.Context
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.PixelFormat
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.ClipDrawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
 import android.media.AudioManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import androidx.core.content.res.ResourcesCompat
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.style.ForegroundColorSpan
@@ -22,7 +28,9 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
+import dev.xdark.aethertv.R
 import dev.xdark.aethertv.model.ThermalHudPosition
+import dev.xdark.aethertv.platform.DevicePlatform
 
 /**
  * Native Apple tvOS 27 Liquid Glass system-wide OSD overlays hosted inside AetherAccessibilityService
@@ -39,7 +47,9 @@ class ViddaSystemOsdOverlay(private val context: Context) {
     private var destroyed = false
 
     // --- 1. CEC Volume Pill ---
-    private var volumeRoot: LinearLayout? = null
+    private val useJmgoVerticalStyle: Boolean = DevicePlatform.isJmgo(context)
+    private var volumeRoot: View? = null
+    private var jmgoVerticalBar: JmgoVerticalVolumeView? = null
     private var volumeIconView: TextView? = null
     private var volumeBar: ProgressBar? = null
     private var volumeValueView: TextView? = null
@@ -78,16 +88,18 @@ class ViddaSystemOsdOverlay(private val context: Context) {
         handler.post {
             if (destroyed) return@post
             ensureVolumeView()
-            volumeIconView?.text = if (muted || clamped == 0) "🔇" else "🔊"
-            volumeBar?.progress = if (muted) 0 else clamped
-            volumeValueView?.text = if (muted) "MUTE" else "$clamped"
-            volumeValueView?.setTextColor(if (muted) Color.parseColor("#FFFF6961") else Color.WHITE)
+            updateVolumeWidgets(clamped, muted)
 
             val root = volumeRoot ?: return@post
             if (!volumeVisible && !root.isAttachedToWindow) {
                 root.alpha = 0f
                 runCatching {
-                    wm.addView(root, createOverlayParams(Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL, 0, dp(36)))
+                    val lp = if (useJmgoVerticalStyle) {
+                        createOverlayParams(Gravity.END or Gravity.CENTER_VERTICAL, dp(22), 0)
+                    } else {
+                        createOverlayParams(Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL, 0, dp(36))
+                    }
+                    wm.addView(root, lp)
                     volumeVisible = true
                     root.animate().alpha(1f).setDuration(140L).start()
                 }
@@ -116,11 +128,16 @@ class ViddaSystemOsdOverlay(private val context: Context) {
         if (!volumeVisible) return
         handler.post {
             if (destroyed || !volumeVisible) return@post
-            volumeIconView?.text = if (muted || clamped == 0) "🔇" else "🔊"
-            volumeBar?.progress = if (muted) 0 else clamped
-            volumeValueView?.text = if (muted) "MUTE" else "$clamped"
-            volumeValueView?.setTextColor(if (muted) Color.parseColor("#FFFF6961") else Color.WHITE)
+            updateVolumeWidgets(clamped, muted)
         }
+    }
+
+    private fun updateVolumeWidgets(volume: Int, muted: Boolean) {
+        jmgoVerticalBar?.setVolumeState(volume = volume, muted = muted)
+        volumeIconView?.text = if (muted || volume == 0) "🔇" else "🔊"
+        volumeBar?.progress = if (muted) 0 else volume
+        volumeValueView?.text = if (muted) "MUTE" else "$volume"
+        volumeValueView?.setTextColor(if (muted) Color.parseColor("#FFFF6961") else Color.WHITE)
     }
 
     /**
@@ -145,15 +162,16 @@ class ViddaSystemOsdOverlay(private val context: Context) {
     /**
      * Used ONLY for internal projector speakers (when HDMI ARC is not active) or Mute toggle.
      */
-    fun onRemoteVolumeKey(delta: Int, toggleMute: Boolean) {
+    fun onRemoteVolumeKey(delta: Int, toggleMute: Boolean, preferArcFallback: Boolean = false) {
         val now = System.currentTimeMillis()
         val snap = ViddaTelemetryHub.state.value
         val cecVol = snap.cecVolume
-        if (cecVol != null) {
+        if (cecVol != null || preferArcFallback) {
+            val knownBase = cecVol ?: displayedVolume ?: 10
             val baseVol = if (displayedFromCec && displayedVolume != null && (now - displayedAtMs) < 3_000L) {
-                displayedVolume ?: cecVol
+                displayedVolume ?: knownBase
             } else {
-                cecVol
+                knownBase
             }
             val nextVol = (baseVol + delta).coerceIn(0, 100)
             val nextMute = if (toggleMute) !snap.cecMuted else false
@@ -305,6 +323,13 @@ class ViddaSystemOsdOverlay(private val context: Context) {
     private fun ensureVolumeView() {
         if (volumeRoot != null) return
 
+        if (useJmgoVerticalStyle) {
+            val barView = JmgoVerticalVolumeView(context)
+            jmgoVerticalBar = barView
+            volumeRoot = barView
+            return
+        }
+
         val pillBg = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = dp(28).toFloat()
@@ -449,6 +474,147 @@ class ViddaSystemOsdOverlay(private val context: Context) {
             value.toFloat(),
             context.resources.displayMetrics,
         ).toInt()
+
+    /**
+     * Native JMGO-styled vertical volume bar (`VerticalVolumeBar` geometry: 52x300dp right capsule,
+     * translucent dark glass, #0D81F3 JMGO blue bar fill, white thumb dot, vector speaker icon,
+     * plus crisp real soundbar digits at top). Zero layout thrashing — single Canvas pass.
+     */
+    private class JmgoVerticalVolumeView(context: Context) : View(context) {
+        private val density = context.resources.displayMetrics.density
+        private val widthPx = (52f * density).toInt()
+        private val heightPx = (300f * density).toInt()
+        private val cornerRadius = 15f * density
+        private val barWidth = 9f * density
+        private val barRadius = 4.5f * density
+        private val thumbRadius = 7.5f * density
+
+        private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#C60B111C")
+            style = Paint.Style.FILL
+        }
+        private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#3DFFFFFF")
+            style = Paint.Style.STROKE
+            strokeWidth = 1f * density
+        }
+        private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#5EFFFFFF")
+            style = Paint.Style.FILL
+        }
+        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#FF0D81F3")
+            style = Paint.Style.FILL
+        }
+        private val thumbPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.FILL
+        }
+        private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 15.5f * density
+            textAlign = Paint.Align.CENTER
+            typeface = runCatching {
+                ResourcesCompat.getFont(context, R.font.inter)?.let {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        Typeface.create(it, 600, false)
+                    } else {
+                        Typeface.create(it, Typeface.BOLD)
+                    }
+                }
+            }.getOrNull() ?: Typeface.create("sans-serif-medium", Typeface.BOLD)
+        }
+        private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.FILL
+            strokeWidth = 2f * density
+            strokeCap = Paint.Cap.ROUND
+        }
+        private val speakerPath = Path()
+        private val bgRect = RectF()
+        private val trackRect = RectF()
+        private val fillRect = RectF()
+        private val waveRect = RectF()
+
+        private var volume: Int = 0
+        private var muted: Boolean = false
+
+        fun setVolumeState(volume: Int, muted: Boolean) {
+            this.volume = volume.coerceIn(0, 100)
+            this.muted = muted
+            invalidate()
+        }
+
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            setMeasuredDimension(widthPx, heightPx)
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val w = width.toFloat()
+            val h = height.toFloat()
+            val halfStroke = borderPaint.strokeWidth / 2f
+            bgRect.set(halfStroke, halfStroke, w - halfStroke, h - halfStroke)
+            canvas.drawRoundRect(bgRect, cornerRadius, cornerRadius, bgPaint)
+            canvas.drawRoundRect(bgRect, cornerRadius, cornerRadius, borderPaint)
+
+            val effectiveVol = if (muted) 0 else volume
+            // Top exact soundbar volume digits
+            textPaint.color = if (muted) Color.parseColor("#FFFF6961") else Color.WHITE
+            val label = if (muted) "×" else effectiveVol.toString()
+            canvas.drawText(label, w / 2f, 26f * density, textPaint)
+
+            // Vertical track matching JMGO VerticalVolumeBar
+            val barTop = 38f * density
+            val barBottom = h - 46f * density
+            val barLeft = (w - barWidth) / 2f
+            val barRight = barLeft + barWidth
+            val barHeight = (barBottom - barTop).coerceAtLeast(1f)
+            trackRect.set(barLeft, barTop, barRight, barBottom)
+            canvas.drawRoundRect(trackRect, barRadius, barRadius, trackPaint)
+
+            // Blue bottom-up fill
+            val fillTop = barTop + barHeight * (1f - effectiveVol / 100f)
+            if (effectiveVol > 0) {
+                fillRect.set(barLeft, fillTop, barRight, barBottom)
+                canvas.drawRoundRect(fillRect, barRadius, barRadius, fillPaint)
+            }
+
+            // Crisp white thumb dot
+            val thumbY = (barTop + barRadius) + (barHeight - barRadius * 2f) * (1f - effectiveVol / 100f)
+            canvas.drawCircle(w / 2f, thumbY, thumbRadius, thumbPaint)
+
+            // Vector speaker / mute icon at bottom
+            drawSpeakerIcon(canvas, w / 2f, h - 22f * density, isMuted = muted || effectiveVol == 0)
+        }
+
+        private fun drawSpeakerIcon(canvas: Canvas, cx: Float, cy: Float, isMuted: Boolean) {
+            val u = density
+            val color = if (isMuted) Color.parseColor("#FFFF6961") else Color.WHITE
+            iconPaint.color = color
+            iconPaint.style = Paint.Style.FILL
+            speakerPath.reset()
+            speakerPath.moveTo(cx - 8.5f * u, cy - 3.5f * u)
+            speakerPath.lineTo(cx - 4.5f * u, cy - 3.5f * u)
+            speakerPath.lineTo(cx + 0.5f * u, cy - 7.5f * u)
+            speakerPath.lineTo(cx + 0.5f * u, cy + 7.5f * u)
+            speakerPath.lineTo(cx - 4.5f * u, cy + 3.5f * u)
+            speakerPath.lineTo(cx - 8.5f * u, cy + 3.5f * u)
+            speakerPath.close()
+            canvas.drawPath(speakerPath, iconPaint)
+
+            iconPaint.style = Paint.Style.STROKE
+            iconPaint.strokeWidth = 1.8f * u
+            if (isMuted) {
+                canvas.drawLine(cx + 3.5f * u, cy - 3.5f * u, cx + 9.5f * u, cy + 3.5f * u, iconPaint)
+                canvas.drawLine(cx + 9.5f * u, cy - 3.5f * u, cx + 3.5f * u, cy + 3.5f * u, iconPaint)
+            } else {
+                waveRect.set(cx - 1.5f * u, cy - 4.5f * u, cx + 5.5f * u, cy + 4.5f * u)
+                canvas.drawArc(waveRect, -45f, 90f, false, iconPaint)
+                waveRect.set(cx - 3.5f * u, cy - 7.5f * u, cx + 9.0f * u, cy + 7.5f * u)
+                canvas.drawArc(waveRect, -45f, 90f, false, iconPaint)
+            }
+        }
+    }
 
     private companion object {
         const val VOLUME_TIMEOUT_MS = 2_400L
