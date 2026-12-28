@@ -26,8 +26,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -65,19 +68,12 @@ private val HeroBannerSheenBrush = Brush.linearGradient(
     1.0f to Color(0x14000000),
 )
 
-// SHIELD 2-zone atmospheric cinema scrim: keeps 22%..72% vivid while anchoring header & dock legibility
-private val ShieldMainCinemaScrimBrush = Brush.verticalGradient(
-    0.00f to Color(0x2407121B),
-    0.22f to Color(0x00081521),
-    0.50f to Color(0x00020712),
-    0.72f to Color(0x38020712),
+private val ShieldHeaderEdgeOnlyColors = listOf(Color(0x4D041023), Color(0x00041023))
+private val ShieldHeaderMergedColors = listOf(Color(0x63051120), Color(0x00051120))
+private val ShieldDockBottomEdgeStops = arrayOf(
+    0.00f to Color(0x00020712),
+    0.35f to Color(0x48020712),
     1.00f to Color(0xD4030611),
-)
-
-private val ShieldHeaderReadabilityScrimBrush = Brush.verticalGradient(
-    0.00f to Color(0x4D041023),
-    0.21f to Color(0x00041023),
-    1.00f to Color(0x00041023),
 )
 
 /**
@@ -102,6 +98,7 @@ fun BackdropLayer(
     cinemaScene: CinemaScene? = null,
     onAdvanceCinemaScene: (() -> Unit)? = null,
     suppressBrandHero: Boolean = false,
+    pauseVideo: Boolean = false,
 ) {
     val driftState: State<Float> = if (enableDrift) {
         val infinite = rememberInfiniteTransition(label = "backdropDrift")
@@ -138,17 +135,26 @@ fun BackdropLayer(
         label = "scrimAlpha",
     )
 
-    val animatedAccentState = animateColorAsState(
-        targetValue = focusedAccentColor,
-        animationSpec = tween(durationMillis = 420),
-        label = "ambientAccent",
-    )
+    val animatedAccentState: State<Color> = if (preset == WallpaperPreset.DYNAMIC_TVOS) {
+        animateColorAsState(
+            targetValue = focusedAccentColor,
+            animationSpec = tween(durationMillis = 420),
+            label = "ambientAccent",
+        )
+    } else {
+        remember { mutableStateOf(Color.Transparent) }
+    }
 
-    val animatedSecondaryState = animateColorAsState(
-        targetValue = focusedApp?.let { Color(it.secondaryColor) } ?: Color(0xFF141C2E),
-        animationSpec = tween(durationMillis = 420),
-        label = "ambientSecondary",
-    )
+    val animatedSecondaryState: State<Color> = if (preset == WallpaperPreset.DYNAMIC_TVOS) {
+        animateColorAsState(
+            targetValue = focusedApp?.let { Color(it.secondaryColor) } ?: Color(0xFF141C2E),
+            animationSpec = tween(durationMillis = 420),
+            label = "ambientSecondary",
+        )
+    } else {
+        remember { mutableStateOf(Color.Transparent) }
+    }
+    var videoFullyOpaque by remember(preset) { mutableStateOf(false) }
 
     Box(modifier = modifier.fillMaxSize()) {
         when {
@@ -164,24 +170,26 @@ fun BackdropLayer(
             }
 
             preset == WallpaperPreset.AERIAL_VIDEO && !aerialVideoUri.isNullOrBlank() -> {
-                // Static 4K photo underneath prevents any black flash while hardware ExoPlayer buffers
-                if (bingWallpaper != null) {
+                AerialVideoSurface(
+                    uri = aerialVideoUri,
+                    active = !dimForOverlay && !isScrolledIntoGrid && !pauseVideo,
+                    onVideoOpaqueChanged = { videoFullyOpaque = it },
+                    modifier = Modifier.fillMaxSize(),
+                )
+                // Static 4K photo ON TOP while buffering prevents any black SurfaceView/TextureView flash,
+                // then disappears completely once the first video frame is live (0 overdraw!).
+                if (bingWallpaper != null && !videoFullyOpaque) {
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         val dst = IntSize(size.width.roundToInt().coerceAtLeast(1), size.height.roundToInt().coerceAtLeast(1))
                         drawImage(image = bingWallpaper.crispImage, dstSize = dst)
                     }
                 }
-                AerialVideoSurface(
-                    uri = aerialVideoUri,
-                    active = !dimForOverlay && !isScrolledIntoGrid,
-                    modifier = Modifier.fillMaxSize(),
-                )
             }
 
             preset == WallpaperPreset.CINEMA_SCENES && cinemaScene != null -> {
                 // Keep crisp Bing/fallback photo underneath so transitions between clips never flash black
                 val fallbackImg = cinemaScene.wallpaper?.crispImage ?: bingWallpaper?.crispImage
-                if (fallbackImg != null) {
+                if (fallbackImg != null && !(cinemaScene.isVideo && videoFullyOpaque)) {
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         val dst = IntSize(size.width.roundToInt().coerceAtLeast(1), size.height.roundToInt().coerceAtLeast(1))
                         drawImage(image = fallbackImg, dstSize = dst)
@@ -190,10 +198,11 @@ fun BackdropLayer(
                 if (cinemaScene.isVideo) {
                     AerialVideoSurface(
                         uri = Uri.fromFile(File(cinemaScene.localFilePath)).toString(),
-                        active = !dimForOverlay && !isScrolledIntoGrid,
+                        active = !dimForOverlay && !isScrolledIntoGrid && !pauseVideo,
                         pictureHeightFraction = cinemaScene.pictureHeightFraction,
                         loopSingle = false,
                         onVideoEnded = onAdvanceCinemaScene,
+                        onVideoOpaqueChanged = { videoFullyOpaque = it },
                         modifier = Modifier.fillMaxSize(),
                     )
                 } else if (cinemaScene.wallpaper != null) {
@@ -287,16 +296,58 @@ fun BackdropLayer(
 
         // Scrim pass ONLY for non-Bing presets (Bing handles its own scrim inside the single Canvas pass!)
         val isBingHandled = preset == WallpaperPreset.AERIAL_BING && bingWallpaper != null
+        val scrimCache = remember {
+            object {
+                var lastH = -1f
+                var topMerged: Brush? = null
+                var topEdgeOnly: Brush? = null
+                var bottomEdge: Brush? = null
+            }
+        }
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .drawBehind {
-                    // SHIELD 2-zone atmospheric cinema scrim (top header shade + deep bottom dock anchor)
+                    // Compact edge-only cinema scrims: shade ONLY top 22% and bottom 28% (zero overdraw in middle 50%)
                     if (preset != WallpaperPreset.DYNAMIC_TVOS) {
-                        if (!isBingHandled) {
-                            drawRect(brush = ShieldMainCinemaScrimBrush)
+                        val topH = size.height * 0.22f
+                        val botY = size.height * 0.68f
+                        if (scrimCache.lastH != size.height) {
+                            scrimCache.lastH = size.height
+                            scrimCache.topMerged = Brush.verticalGradient(
+                                colors = ShieldHeaderMergedColors,
+                                startY = 0f,
+                                endY = topH,
+                            )
+                            scrimCache.topEdgeOnly = Brush.verticalGradient(
+                                colors = ShieldHeaderEdgeOnlyColors,
+                                startY = 0f,
+                                endY = topH,
+                            )
+                            scrimCache.bottomEdge = Brush.verticalGradient(
+                                colorStops = ShieldDockBottomEdgeStops,
+                                startY = botY,
+                                endY = size.height,
+                            )
                         }
-                        drawRect(brush = ShieldHeaderReadabilityScrimBrush)
+                        if (!isBingHandled) {
+                            drawRect(
+                                brush = scrimCache.topMerged!!,
+                                topLeft = Offset.Zero,
+                                size = Size(size.width, topH),
+                            )
+                            drawRect(
+                                brush = scrimCache.bottomEdge!!,
+                                topLeft = Offset(0f, botY),
+                                size = Size(size.width, size.height - botY),
+                            )
+                        } else {
+                            drawRect(
+                                brush = scrimCache.topEdgeOnly!!,
+                                topLeft = Offset.Zero,
+                                size = Size(size.width, topH),
+                            )
+                        }
                     }
                     if (!isBingHandled) {
                         val scrim = scrimAlphaState.value

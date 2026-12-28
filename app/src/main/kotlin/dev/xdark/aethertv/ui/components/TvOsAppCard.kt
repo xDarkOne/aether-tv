@@ -114,7 +114,7 @@ fun TvOsAppCard(
     val density = LocalDensity.current
     val liftTargetPx = with(density) { (if (isMoving) -7 else -3).dp.toPx() }
     val labelOffsetTargetPx = with(density) { 5.dp.toPx() }
-    val shadowTargetPx = with(density) { (if (isMoving) 22 else if (isFocused) 16 else 0).dp.toPx() }
+    val shadowTargetAlpha = if (isMoving) 1.2f else if (isFocused) 1.0f else 0f
 
     val jiggleAngleState = if (isMoving) {
         val inf = rememberInfiniteTransition(label = "tvosJiggle")
@@ -154,10 +154,10 @@ fun TvOsAppCard(
         label = "labelOffset",
     )
 
-    val shadowElevationPxState = animateFloatAsState(
-        targetValue = shadowTargetPx,
+    val shadowAlphaState = animateFloatAsState(
+        targetValue = shadowTargetAlpha,
         animationSpec = TvOsTokens.focusTween(isFocused || isMoving),
-        label = "cardShadowElevation",
+        label = "cardShadowAlpha",
     )
 
     val labelAlphaState = animateFloatAsState(
@@ -250,19 +250,33 @@ fun TvOsAppCard(
                     scaleY = s
                     translationY = liftPxState.value
                     rotationZ = jiggleAngleState?.value ?: 0f
-                    val elev = shadowElevationPxState.value
-                    if (elev > 0.5f) {
-                        shadowElevation = elev
-                        this.shape = shape
-                        clip = false
-                        ambientShadowColor = Color(0x80000000)
-                        spotShadowColor = Color(0xCC000000)
-                    } else {
-                        shadowElevation = 0f
+                }
+                .drawBehind {
+                    // Zero-RenderTarget soft 2-step drop shadow (avoids Skia per-frame RenderNode
+                    // shadow blur cache misses & 26ms GPU swap stalls on MT9653/Mali-G52).
+                    val a = shadowAlphaState.value
+                    if (a > 0.01f) {
+                        val cr = cornerRadius.toPx()
+                        val s2 = 9.dp.toPx()
+                        val y2 = 7.dp.toPx()
+                        drawRoundRect(
+                            color = Color.Black.copy(alpha = (0.22f * a).coerceAtMost(0.30f)),
+                            topLeft = Offset(-s2 * 0.5f, y2 - s2 * 0.2f),
+                            size = Size(size.width + s2, size.height + s2 * 0.7f),
+                            cornerRadius = CornerRadius(cr + s2 * 0.5f),
+                        )
+                        val s1 = 3.dp.toPx()
+                        val y1 = 3.5.dp.toPx()
+                        drawRoundRect(
+                            color = Color.Black.copy(alpha = (0.42f * a).coerceAtMost(0.52f)),
+                            topLeft = Offset(-s1 * 0.35f, y1),
+                            size = Size(size.width + s1 * 0.7f, size.height + s1 * 0.45f),
+                            cornerRadius = CornerRadius(cr + s1 * 0.35f),
+                        )
                     }
                 }
                 .clip(shape)
-                .background(cardBgBrush)
+                .then(if (imageBitmap == null || !app.isTvBanner) Modifier.background(cardBgBrush) else Modifier)
                 .drawWithContent {
                     drawContent()
                     if (isFocused || isMoving) {

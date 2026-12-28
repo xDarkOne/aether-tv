@@ -192,9 +192,9 @@ object TvOsTypography {
         letterSpacing = (-0.32).sp,
         color = TvOsColors.HeaderDateText,
         shadow = Shadow(
-            color = Color(0x59000000),
-            offset = Offset(0f, 2f),
-            blurRadius = 8f,
+            color = Color(0x88000000),
+            offset = Offset(0f, 1.5f),
+            blurRadius = 0f,
         ),
         platformStyle = TightPlatformStyle,
     )
@@ -207,9 +207,9 @@ object TvOsTypography {
         fontFeatureSettings = "tnum",
         color = TvOsColors.TextPrimary,
         shadow = Shadow(
-            color = Color(0x6B000000),
-            offset = Offset(0f, 2f),
-            blurRadius = 12f,
+            color = Color(0x99000000),
+            offset = Offset(0f, 1.5f),
+            blurRadius = 0f,
         ),
         platformStyle = TightPlatformStyle,
     )
@@ -221,9 +221,9 @@ object TvOsTypography {
         letterSpacing = (-0.28).sp,
         color = Color.White,
         shadow = Shadow(
-            color = Color(0x73000000),
-            offset = Offset(0f, 2f),
-            blurRadius = 10f,
+            color = Color(0x99000000),
+            offset = Offset(0f, 1.5f),
+            blurRadius = 0f,
         ),
         platformStyle = TightPlatformStyle,
     )

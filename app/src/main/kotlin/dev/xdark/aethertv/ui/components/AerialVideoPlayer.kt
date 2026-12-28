@@ -2,8 +2,10 @@ package dev.xdark.aethertv.ui.components
 
 import android.graphics.Bitmap
 import android.graphics.Matrix
+import android.view.SurfaceView
 import android.view.TextureView
 import android.view.ViewGroup
+import android.widget.FrameLayout
 import androidx.annotation.OptIn
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
@@ -33,11 +35,13 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.C
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import dev.xdark.aethertv.data.AerialVideoCache
+import dev.xdark.aethertv.platform.DevicePlatform
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
@@ -60,6 +64,7 @@ fun AerialVideoSurface(
     pictureHeightFraction: Float = 1.0f,
     loopSingle: Boolean = true,
     onVideoEnded: (() -> Unit)? = null,
+    onVideoOpaqueChanged: ((Boolean) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -67,12 +72,17 @@ fun AerialVideoSurface(
     val uriRef by rememberUpdatedState(uri)
     val pictureHeightRef by rememberUpdatedState(pictureHeightFraction)
     val onVideoEndedRef by rememberUpdatedState(onVideoEnded)
+    val onVideoOpaqueRef by rememberUpdatedState(onVideoOpaqueChanged)
     var firstFrameReady by remember { mutableStateOf(false) }
     var retryToken by remember { mutableIntStateOf(0) }
     var retryCount by remember { mutableIntStateOf(0) }
     var textureRef by remember { mutableStateOf<TextureView?>(null) }
+    var surfaceRef by remember { mutableStateOf<SurfaceView?>(null) }
+    // On Hisense Vidda (MT9653/Mali-G52), TextureView costs ~14ms GPU per frame on 1080p60.
+    // Use zero-GPU HWC SurfaceView when looping Aerial video (and static cover fades out on top).
+    val useHardwareSurface = remember(context, loopSingle) { loopSingle && DevicePlatform.isVidda(context) }
     var holdFrameBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
-    val holdBuffer = remember { Bitmap.createBitmap(1280, 720, Bitmap.Config.ARGB_8888) }
+    var holdBuffer by remember { mutableStateOf<Bitmap?>(null) }
     val holdAlpha = remember { Animatable(0f) }
 
     val videoAlphaState = animateFloatAsState(
@@ -88,6 +98,7 @@ fun AerialVideoSurface(
             .build()
             .apply {
                 repeatMode = if (loopSingle) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+                videoScalingMode = C.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING
                 volume = 0f
                 playWhenReady = true
             }
@@ -101,6 +112,20 @@ fun AerialVideoSurface(
         if (firstFrameReady && holdFrameBitmap != null) {
             holdAlpha.animateTo(0f, animationSpec = tween(durationMillis = 220))
             holdFrameBitmap = null
+        }
+        if (!firstFrameReady) {
+            textureRef?.isOpaque = false
+            onVideoOpaqueRef?.invoke(false)
+        } else {
+            if (!useHardwareSurface) {
+                // Wait for the 420ms fade-in to complete, then mark TextureView opaque so
+                // Mali GPU skips full-screen alpha blending & hidden wallpaper overdraw.
+                delay(460L)
+            }
+            if (firstFrameReady) {
+                textureRef?.isOpaque = true
+                onVideoOpaqueRef?.invoke(true)
+            }
         }
     }
 
@@ -134,9 +159,15 @@ fun AerialVideoSurface(
         player.addListener(listener)
         onDispose {
             player.removeListener(listener)
-            player.clearVideoTextureView(textureRef)
+            if (useHardwareSurface) {
+                player.clearVideoSurfaceView(surfaceRef)
+            } else {
+                player.clearVideoTextureView(textureRef)
+            }
             player.release()
-            if (!holdBuffer.isRecycled) holdBuffer.recycle()
+            onVideoOpaqueRef?.invoke(false)
+            holdBuffer?.let { if (!it.isRecycled) it.recycle() }
+            holdBuffer = null
         }
     }
 
@@ -152,8 +183,11 @@ fun AerialVideoSurface(
         val resumed = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
         // SHIELD-style freeze-frame capture: keep the last rendered video frame visible while the next clip prepares
         val tv = textureRef
-        if (firstFrameReady && tv != null && tv.isAvailable && !holdBuffer.isRecycled) {
-            val snap = runCatching { tv.getBitmap(holdBuffer) }.getOrNull()
+        if (!loopSingle && firstFrameReady && tv != null && tv.isAvailable) {
+            val buf = holdBuffer?.takeIf { !it.isRecycled } ?: Bitmap.createBitmap(1280, 720, Bitmap.Config.ARGB_8888).also {
+                holdBuffer = it
+            }
+            val snap = runCatching { tv.getBitmap(buf) }.getOrNull()
             if (snap != null) {
                 holdFrameBitmap = snap.asImageBitmap()
                 holdAlpha.snapTo(1f)
@@ -215,37 +249,56 @@ fun AerialVideoSurface(
     }
 
     Box(modifier = modifier.fillMaxSize()) {
-        AndroidView(
-            factory = { ctx ->
-                TextureView(ctx).apply {
-                    layoutParams = ViewGroup.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                    )
-                    isOpaque = false
-                    textureRef = this
-                    addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-                        val vs = player.videoSize
-                        if (vs.width > 0 && vs.height > 0) {
-                            applyCenterCropTransform(this, vs.width, vs.height, pictureHeightRef)
-                        }
+        if (useHardwareSurface) {
+            AndroidView(
+                factory = { ctx ->
+                    SurfaceView(ctx).apply {
+                        layoutParams = FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                        )
+                        surfaceRef = this
+                        player.setVideoSurfaceView(this)
                     }
-                    player.setVideoTextureView(this)
-                }
-            },
-            update = { tv ->
-                textureRef = tv
-                val vs = player.videoSize
-                if (vs.width > 0 && vs.height > 0) {
-                    applyCenterCropTransform(tv, vs.width, vs.height, pictureHeightRef)
-                }
-            },
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    alpha = if (holdFrameBitmap != null) 1f else videoAlphaState.value
                 },
-        )
+                update = { sv ->
+                    surfaceRef = sv
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            AndroidView(
+                factory = { ctx ->
+                    TextureView(ctx).apply {
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                        )
+                        isOpaque = false
+                        textureRef = this
+                        addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                            val vs = player.videoSize
+                            if (vs.width > 0 && vs.height > 0) {
+                                applyCenterCropTransform(this, vs.width, vs.height, pictureHeightRef)
+                            }
+                        }
+                        player.setVideoTextureView(this)
+                    }
+                },
+                update = { tv ->
+                    textureRef = tv
+                    val vs = player.videoSize
+                    if (vs.width > 0 && vs.height > 0) {
+                        applyCenterCropTransform(tv, vs.width, vs.height, pictureHeightRef)
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        alpha = if (holdFrameBitmap != null) 1f else videoAlphaState.value
+                    },
+            )
+        }
 
         val frozen = holdFrameBitmap
         if (frozen != null) {

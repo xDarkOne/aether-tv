@@ -37,6 +37,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -467,10 +468,11 @@ fun HomeScreen(
                 focusedInDock = state.focusedInDock,
                 isScrolledIntoGrid = isScrolledIntoGrid,
                 dimForOverlay = state.hasAnyModalOpen,
-                aerialVideoUri = if (state.isScreensaverOpen || activeTopShelf != null) null else state.activeAerialVideo.uri,
-                cinemaScene = if (state.isScreensaverOpen || activeTopShelf != null) null else state.activeCinemaScene,
+                aerialVideoUri = if (state.isScreensaverOpen) null else state.activeAerialVideo.uri,
+                cinemaScene = if (state.isScreensaverOpen) null else state.activeCinemaScene,
                 onAdvanceCinemaScene = { viewModel.advanceCinemaScene(preferTrailer = state.focusedApp?.packageName == "top.rootu.lampa") },
                 suppressBrandHero = activeTopShelf != null,
+                pauseVideo = activeTopShelf != null,
             )
 
             // 1b. Full-bleed Movie/Show Hero Backdrop when live Top Shelf is active
@@ -501,7 +503,7 @@ fun HomeScreen(
                     item(key = "hero_and_dock") {
                         var isDockAddFocused by remember { mutableStateOf(false) }
                         var isHeaderFocused by remember { mutableStateOf(false) }
-                        val dockDimAlpha by animateFloatAsState(
+                        val dockDimAlphaState = animateFloatAsState(
                             targetValue = if (isHeaderFocused) 0.80f else 1.0f,
                             animationSpec = tween(160),
                             label = "dockHeaderDimAlpha",
@@ -547,7 +549,7 @@ fun HomeScreen(
                                 rootHeightPx = rootH,
                                 upTargetFocusRequester = if (activeTopShelf != null) topShelfFirstFocus else statusPillFocus,
                                 isAddFocused = isDockAddFocused,
-                                dockAlpha = dockDimAlpha,
+                                dockAlphaState = dockDimAlphaState,
                                 onAddFocusChanged = { focused ->
                                     isDockAddFocused = focused
                                     if (focused) viewModel.onDockUtilityFocused()
@@ -1188,13 +1190,13 @@ private fun TopShelfZone(
     val showUpdatePill = appUpdateState is AppUpdateState.Available ||
         appUpdateState is AppUpdateState.Downloading ||
         appUpdateState is AppUpdateState.Installing
-    val pillAlpha by animateFloatAsState(
+    val pillAlphaState = animateFloatAsState(
         targetValue = if (showStatusPill) 1f else 0f,
         animationSpec = tween(160),
         label = "statusPillAlpha",
     )
     val density = LocalDensity.current
-    val clockNudgePx by animateFloatAsState(
+    val clockNudgePxState = animateFloatAsState(
         targetValue = if (controlBtnFocused) with(density) { (-7).dp.toPx() } else 0f,
         animationSpec = TvOsTokens.focusTween(controlBtnFocused),
         label = "headerClockNudge",
@@ -1227,7 +1229,7 @@ private fun TopShelfZone(
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .padding(top = 20.dp, end = 28.dp)
-                .graphicsLayer { alpha = pillAlpha },
+                .graphicsLayer { alpha = pillAlphaState.value },
         ) {
             if (showUpdatePill) {
                 CompactUpdateAvailablePill(
@@ -1251,7 +1253,7 @@ private fun TopShelfZone(
             Row(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.graphicsLayer { translationX = clockNudgePx },
+                modifier = Modifier.graphicsLayer { translationX = clockNudgePxState.value },
             ) {
                 if (headerDateText.isNotBlank()) {
                     Text(
@@ -1502,12 +1504,12 @@ private fun DockTrackingCaption(
     val maxOffset = if (rootWidthPx > 0f) rootWidthPx * 0.40f else Float.MAX_VALUE
     val clampedOffsetPx = rawOffsetPx.coerceIn(-maxOffset, maxOffset)
 
-    val animatedOffsetPx by animateFloatAsState(
+    val animatedOffsetPxState = animateFloatAsState(
         targetValue = clampedOffsetPx,
         animationSpec = TvOsTokens.focusTween(true),
         label = "dockCaptionTrackX",
     )
-    val captionAlpha by animateFloatAsState(
+    val captionAlphaState = animateFloatAsState(
         targetValue = if (visible && label.isNotBlank()) 1f else 0f,
         animationSpec = tween(150),
         label = "dockCaptionAlpha",
@@ -1520,8 +1522,8 @@ private fun DockTrackingCaption(
             .height(34.dp)
             .padding(top = 6.dp)
             .graphicsLayer {
-                alpha = captionAlpha
-                translationX = animatedOffsetPx
+                alpha = captionAlphaState.value
+                translationX = animatedOffsetPxState.value
             },
     ) {
         Text(
@@ -1546,7 +1548,7 @@ private fun AppleTvLiquidGlassDock(
     rootHeightPx: Float,
     upTargetFocusRequester: FocusRequester,
     isAddFocused: Boolean,
-    dockAlpha: Float,
+    dockAlphaState: State<Float>,
     onAddFocusChanged: (Boolean) -> Unit,
     onAppClick: (LauncherApp) -> Unit,
     onAppLongPress: (LauncherApp) -> Unit,
@@ -1582,7 +1584,7 @@ private fun AppleTvLiquidGlassDock(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 24.dp)
-            .graphicsLayer { alpha = dockAlpha },
+            .graphicsLayer { alpha = dockAlphaState.value },
         contentAlignment = Alignment.Center,
     ) {
         LiquidGlassPanel(
@@ -1599,8 +1601,6 @@ private fun AppleTvLiquidGlassDock(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(dockShape)
-                    .clipToBounds()
                     .padding(vertical = 15.dp),
             ) {
                 Row(
@@ -1626,6 +1626,9 @@ private fun AppleTvLiquidGlassDock(
                             val isFirst = index == 0
                             val isLast = index == apps.lastIndex
                             val itemRequester = dockFocusRequesters.getOrNull(index)
+                            val onCardFocused = remember(index, app, onAppFocused) { { onAppFocused(index, app) } }
+                            val onCardClick = remember(app, onAppClick) { { onAppClick(app) } }
+                            val onCardLongPress = remember(app, onAppLongPress) { { onAppLongPress(app) } }
                             val cardModifier = Modifier
                                 .then(if (isFirst) Modifier.graphicsLayer { alpha = firstCardAlphaState.value } else Modifier)
                                 .then(if (itemRequester != null) Modifier.focusRequester(itemRequester) else Modifier)
@@ -1643,9 +1646,9 @@ private fun AppleTvLiquidGlassDock(
                                 cardHeight = TvOsTokens.DockCardHeight,
                                 showLabel = false,
                                 isMoving = isMoving,
-                                onFocused = { onAppFocused(index, app) },
-                                onClick = { onAppClick(app) },
-                                onLongPress = { onAppLongPress(app) },
+                                onFocused = onCardFocused,
+                                onClick = onCardClick,
+                                onLongPress = onCardLongPress,
                                 modifier = cardModifier,
                             )
                         }
@@ -1802,6 +1805,9 @@ private fun AppGridRow(
                 when (entry) {
                     is GridEntry.App -> {
                         val isMoving = movingAppPackage == entry.app.packageName
+                        val onGridFocused = remember(entry.app, onAppFocused) { { onAppFocused(entry.app) } }
+                        val onGridClick = remember(entry.app, onAppClick) { { onAppClick(entry.app) } }
+                        val onGridLongPress = remember(entry.app, onAppLongPress) { { onAppLongPress(entry.app) } }
                         TvOsAppCard(
                             app = entry.app,
                             cardWidth = TvOsTokens.DockCardWidth,
@@ -1809,9 +1815,9 @@ private fun AppGridRow(
                             showLabel = true,
                             showLabelOnlyWhenFocused = !isMoving,
                             isMoving = isMoving,
-                            onFocused = { onAppFocused(entry.app) },
-                            onClick = { onAppClick(entry.app) },
-                            onLongPress = { onAppLongPress(entry.app) },
+                            onFocused = onGridFocused,
+                            onClick = onGridClick,
+                            onLongPress = onGridLongPress,
                             modifier = edgeModifier.then(
                                 if (isMoving) Modifier.focusRequester(movingFocusRequester) else Modifier
                             ),
