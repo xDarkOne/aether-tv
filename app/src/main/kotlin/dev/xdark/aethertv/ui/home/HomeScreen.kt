@@ -98,6 +98,7 @@ import dev.xdark.aethertv.ui.components.HdmiEditOverlay
 import dev.xdark.aethertv.ui.components.LiquidGlassPanel
 import dev.xdark.aethertv.ui.components.LocalGlassStyle
 import dev.xdark.aethertv.ui.components.PhotoGalleryOverlay
+import dev.xdark.aethertv.ui.components.WeatherCityOverlay
 import androidx.compose.runtime.mutableIntStateOf
 import dev.xdark.aethertv.ui.components.QuickSearchOverlay
 import dev.xdark.aethertv.ui.components.RemoteButtonsOverlay
@@ -404,6 +405,10 @@ fun HomeScreen(
                             viewModel.closePhotoGallery()
                             true
                         }
+                        state.isWeatherCityPickerOpen -> {
+                            viewModel.closeWeatherCityPicker()
+                            true
+                        }
                         state.renameFolderTarget != null -> {
                             viewModel.closeRenameFolder()
                             true
@@ -664,6 +669,7 @@ fun HomeScreen(
                 platformName = state.platform.displayName,
                 timeText = state.timeText,
                 weather = state.weather,
+                weatherCityName = state.weatherCityName,
                 nowPlaying = state.nowPlaying,
                 networkConnected = state.networkConnected,
                 networkName = state.networkName,
@@ -710,6 +716,7 @@ fun HomeScreen(
                 onOpenAllApps = { viewModel.openAllApps(AllAppsMode.BROWSE) },
                 onOpenPhotoGallery = viewModel::openPhotoGallery,
                 onOpenAerialPicker = viewModel::openAerialPicker,
+                onOpenWeatherCityPicker = viewModel::openWeatherCityPicker,
                 onOpenDiagnostics = viewModel::openDiagnostics,
                 onCycleGlassStyle = viewModel::cycleGlassStyle,
                 onCyclePosterStyle = viewModel::cyclePosterStyle,
@@ -808,6 +815,18 @@ fun HomeScreen(
                 rootHeightPx = rootH,
                 onSelectPhoto = viewModel::selectPhotoGalleryItem,
                 onDismiss = viewModel::closePhotoGallery,
+            )
+
+            // 4e2. Manual Weather City Picker (Auto IP / Popular cities / Open-Meteo Geocoding search)
+            WeatherCityOverlay(
+                visible = state.isWeatherCityPickerOpen,
+                selectedCityName = state.weatherCityName,
+                currentWeather = state.weather,
+                searchResults = state.weatherCitySearchResults,
+                isSearching = state.isSearchingWeatherCities,
+                onSearchQueryChanged = viewModel::searchWeatherCities,
+                onSelectCity = viewModel::selectWeatherCity,
+                onDismiss = viewModel::closeWeatherCityPicker,
             )
 
             // 4f. HDMI Long-Press Rename / Hide Editor

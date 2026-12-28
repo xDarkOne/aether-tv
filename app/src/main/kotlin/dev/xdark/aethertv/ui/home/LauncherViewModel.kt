@@ -41,6 +41,7 @@ import dev.xdark.aethertv.model.NowPlayingInfo
 import dev.xdark.aethertv.model.PosterStyle
 import dev.xdark.aethertv.model.TvMediaSnapshot
 import dev.xdark.aethertv.model.WallpaperPreset
+import dev.xdark.aethertv.model.WeatherCityCandidate
 import dev.xdark.aethertv.model.WeatherInfo
 import dev.xdark.aethertv.platform.DevicePlatform
 import dev.xdark.aethertv.platform.JmgoAccessibilityController
@@ -169,6 +170,7 @@ data class LauncherUiState(
     val adbStatus: AdbStatus = AdbStatus.UNKNOWN,
     val accessibilityActive: Boolean = false,
     val weather: WeatherInfo? = null,
+    val weatherCityName: String = "",
     val nowPlaying: NowPlayingInfo? = null,
     val inputs: List<InputSource> = emptyList(),
     val networkConnected: Boolean = true,
@@ -189,6 +191,9 @@ data class LauncherUiState(
     val isRemoteButtonsOpen: Boolean = false,
     val isVoiceSettingsOpen: Boolean = false,
     val isSetupWizardOpen: Boolean = false,
+    val isWeatherCityPickerOpen: Boolean = false,
+    val weatherCitySearchResults: List<WeatherCityCandidate> = emptyList(),
+    val isSearchingWeatherCities: Boolean = false,
     val appUpdateState: AppUpdateState = AppUpdateState.Idle,
     val appVersionName: String = "1.0.0",
     val homeReturnToken: Int = 0,
@@ -268,7 +273,7 @@ data class LauncherUiState(
         get() = isControlCenterOpen || isQuickSearchOpen || isFullscreenTopShelfOpen ||
             allAppsOverlayMode != null || isTopShelfPriorityOpen ||
             isAerialPickerOpen || isPhotoGalleryOpen || isDiagnosticsOpen || isRemoteButtonsOpen ||
-            isVoiceSettingsOpen || isSetupWizardOpen ||
+            isVoiceSettingsOpen || isSetupWizardOpen || isWeatherCityPickerOpen ||
             editingHdmiInput != null || folderContextMenuTarget != null || renameFolderTarget != null ||
             contextMenuApp != null || openFolderId != null ||
             folderPickerApp != null || renameAppTarget != null || isScreensaverOpen
@@ -355,6 +360,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private val wallpaperRepo = WallpaperRepository(application)
     private val cinemaSceneRepo = CinemaSceneRepository(application)
     private val weatherRepo = WeatherRepository()
+    private var weatherSearchJob: Job? = null
     private val localAdb = LocalAdbClient(application)
     private val tvMediaRepo = TvMediaRepository(application, localAdb)
     private val tizenTubeWatcher = TizenTubeWatcher(application, localAdb)
@@ -623,12 +629,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             if (WallpaperPreset.byId(prefs.wallpaperId) == WallpaperPreset.CINEMA_SCENES) {
                 activateCinemaScenes(preferTrailer = false)
             }
-        }
-
-        viewModelScope.launch {
-            weatherRepo.loadWeather()?.let { w ->
-                _state.update { it.copy(weather = w) }
-            }
+            refreshWeather(force = false)
         }
 
         refreshInputs()
@@ -647,6 +648,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             cycleAerialVideo(showToast = false)
         }
         lastHomeResumeMillis = now
+        refreshWeather(force = false)
         resetIdleTimer()
         if (detectedPlatform == ProjectorPlatform.VIDDA) {
             viewModelScope.launch {
@@ -1036,6 +1038,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 thermalHudEnabled = prefs.thermalHudEnabled,
                 thermalHudPosition = ThermalHudPosition.byId(prefs.thermalHudPositionId),
                 jmgoSettingsTranslateEnabled = prefs.jmgoSettingsTranslateEnabled,
+                weatherCityName = prefs.weatherCityName,
                 useInlineKeyboard = prefs.useInlineKeyboard,
                 autoSleepMinutes = prefs.autoSleepMinutes,
                 homeDoubleAction = RemoteAction.byId(prefs.homeDoubleActionId),
@@ -1393,6 +1396,85 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun closePhotoGallery() = _state.update { it.copy(isPhotoGalleryOpen = false) }
+
+    fun openWeatherCityPicker() {
+        _state.update {
+            it.copy(
+                isWeatherCityPickerOpen = true,
+                isControlCenterOpen = false,
+                weatherCitySearchResults = emptyList(),
+                isSearchingWeatherCities = false,
+            )
+        }
+    }
+
+    fun closeWeatherCityPicker() {
+        weatherSearchJob?.cancel()
+        _state.update {
+            it.copy(
+                isWeatherCityPickerOpen = false,
+                isSearchingWeatherCities = false,
+            )
+        }
+    }
+
+    fun searchWeatherCities(query: String) {
+        weatherSearchJob?.cancel()
+        val trimmed = query.trim()
+        if (trimmed.length < 2) {
+            _state.update { it.copy(weatherCitySearchResults = emptyList(), isSearchingWeatherCities = false) }
+            return
+        }
+        _state.update { it.copy(isSearchingWeatherCities = true) }
+        weatherSearchJob = viewModelScope.launch {
+            val results = weatherRepo.searchCities(trimmed)
+            _state.update {
+                it.copy(
+                    weatherCitySearchResults = results,
+                    isSearchingWeatherCities = false,
+                )
+            }
+        }
+    }
+
+    fun selectWeatherCity(city: WeatherCityCandidate?) {
+        weatherSearchJob?.cancel()
+        prefs = if (city != null) {
+            prefs.copy(
+                weatherCityName = city.name,
+                weatherLatitude = city.latitude,
+                weatherLongitude = city.longitude,
+            )
+        } else {
+            prefs.copy(
+                weatherCityName = "",
+                weatherLatitude = null,
+                weatherLongitude = null,
+            )
+        }
+        _state.update {
+            it.copy(
+                weatherCityName = prefs.weatherCityName,
+                isWeatherCityPickerOpen = false,
+                isSearchingWeatherCities = false,
+            )
+        }
+        showToast(if (city != null) "Город погоды: ${city.name}" else "Погода: авто по IP")
+        viewModelScope.launch {
+            prefsStore.save(prefs)
+            val fresh = weatherRepo.loadWeather(force = true, manualCity = prefs.manualWeatherCity())
+            _state.update { it.copy(weather = fresh) }
+        }
+    }
+
+    private fun refreshWeather(force: Boolean) {
+        val manual = prefs.manualWeatherCity()
+        viewModelScope.launch {
+            weatherRepo.loadWeather(force = force, manualCity = manual)?.let { w ->
+                _state.update { it.copy(weather = w) }
+            }
+        }
+    }
 
     fun selectPhotoGalleryItem(item: PhotoGalleryItem) {
         val nextBingIdx = item.bingIndex ?: prefs.bingPhotoIndex
@@ -2180,6 +2262,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     rawApps = appRepo.loadApps(includeNoiseArtwork = true)
                     rebuildAppLists()
                     refreshInputs()
+                    refreshWeather(force = true)
                     RemoteBridge.sendReloadPrefs(getApplication())
                     resetIdleTimer()
                     showToast("Настройки восстановлены")

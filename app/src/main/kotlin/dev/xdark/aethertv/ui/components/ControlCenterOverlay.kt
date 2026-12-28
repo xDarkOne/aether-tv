@@ -93,6 +93,7 @@ fun ControlCenterOverlay(
     platformName: String = "Vidda",
     timeText: String,
     weather: WeatherInfo?,
+    weatherCityName: String = "",
     nowPlaying: NowPlayingInfo?,
     networkConnected: Boolean,
     networkName: String,
@@ -139,6 +140,7 @@ fun ControlCenterOverlay(
     onOpenAllApps: () -> Unit,
     onOpenPhotoGallery: () -> Unit,
     onOpenAerialPicker: () -> Unit,
+    onOpenWeatherCityPicker: () -> Unit = {},
     onOpenDiagnostics: () -> Unit,
     onCycleGlassStyle: () -> Unit,
     onCyclePosterStyle: () -> Unit,
@@ -1004,6 +1006,17 @@ fun ControlCenterOverlay(
                                                 rootWidthPx = rootWidthPx,
                                                 rootHeightPx = rootHeightPx,
                                                 onClick = onOpenAllApps,
+                                            )
+                                        }
+                                        item {
+                                            SettingsGlassRow(
+                                                title = "Город погоды",
+                                                value = weatherCityName.ifBlank { "Авто (по IP)" },
+                                                active = weatherCityName.isNotBlank(),
+                                                blurredBackdrop = blurredBackdrop,
+                                                rootWidthPx = rootWidthPx,
+                                                rootHeightPx = rootHeightPx,
+                                                onClick = onOpenWeatherCityPicker,
                                             )
                                         }
                                         if (isViddaDevice) {

@@ -99,6 +99,14 @@ data class WeatherInfo(
     val city: String,
 )
 
+@Immutable
+data class WeatherCityCandidate(
+    val name: String,
+    val subtitle: String,
+    val latitude: Double,
+    val longitude: Double,
+)
+
 data class NowPlayingInfo(
     val title: String,
     val artist: String?,
@@ -305,7 +313,18 @@ data class LauncherPrefs(
     val jmgoOverrideLauncher: Boolean = false,
     val jmgoSettingsTranslateEnabled: Boolean = true,
     val showSystemNoise: Boolean = false,
+    val weatherCityName: String = "",
+    val weatherLatitude: Double? = null,
+    val weatherLongitude: Double? = null,
 ) {
     fun effectiveCustomButtons(): List<CustomButtonBinding> =
         customButtons.ifEmpty { listOfNotNull(customButton) }
+
+    fun manualWeatherCity(): WeatherCityCandidate? {
+        val name = weatherCityName.trim()
+        val lat = weatherLatitude
+        val lon = weatherLongitude
+        if (name.isEmpty() || lat == null || lon == null) return null
+        return WeatherCityCandidate(name = name, subtitle = "", latitude = lat, longitude = lon)
+    }
 }
