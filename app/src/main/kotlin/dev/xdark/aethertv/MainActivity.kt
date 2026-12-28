@@ -109,6 +109,11 @@ class MainActivity : ComponentActivity() {
         super.onPause()
     }
 
+    override fun onStop() {
+        viewModel.onHomeStopped()
+        super.onStop()
+    }
+
     override fun dump(
         prefix: String,
         fd: java.io.FileDescriptor?,

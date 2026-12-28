@@ -94,6 +94,7 @@ fun AerialVideoSurface(
     var holdFrameBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
     var holdBuffer by remember { mutableStateOf<Bitmap?>(null) }
     var resumeHoldBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
+    var resumeHoldUri by remember { mutableStateOf<String?>(null) }
     var resumeHoldBuffer by remember { mutableStateOf<Bitmap?>(null) }
     var lastPlaybackPositionMs by remember { mutableStateOf(0L) }
     val holdAlpha = remember { Animatable(0f) }
@@ -122,15 +123,15 @@ fun AerialVideoSurface(
         player.repeatMode = if (loopSingle) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
     }
 
-    LaunchedEffect(firstFrameReady, resumeHoldBitmap) {
+    LaunchedEffect(firstFrameReady, holdFrameBitmap, resumeHoldBitmap) {
         if (firstFrameReady && holdFrameBitmap != null) {
             holdAlpha.animateTo(0f, animationSpec = tween(durationMillis = 220))
             holdFrameBitmap = null
         }
         if (!firstFrameReady) {
             textureRef?.isOpaque = false
-            // Keep BackdropLayer's static Bing photo hidden while we hold our own exact frozen video frame
-            onVideoOpaqueRef?.invoke(resumeHoldBitmap != null)
+            // Keep BackdropLayer's fallback hidden while we hold a frozen video frame or cached poster
+            onVideoOpaqueRef?.invoke(holdFrameBitmap != null || resumeHoldBitmap != null)
         } else {
             if (!useHardwareSurface) {
                 // Wait for the 420ms fade-in to complete, then mark TextureView opaque so
@@ -147,7 +148,7 @@ fun AerialVideoSurface(
     // Load cached video poster frame (or extract once on IO) so returning from full-screen apps
     // or cold-launching never flashes an unrelated static Bing wallpaper.
     LaunchedEffect(uri, firstFrameReady) {
-        if (resumeHoldBitmap != null) return@LaunchedEffect
+        if (resumeHoldUri == uri && resumeHoldBitmap != null) return@LaunchedEffect
         val posterFile = aerialPosterFile(context, uri)
         val cached = withContext(Dispatchers.IO) {
             if (posterFile.isFile && posterFile.length() > 1024L) {
@@ -158,13 +159,14 @@ fun AerialVideoSurface(
         }
         if (cached != null) {
             resumeHoldBitmap = cached
+            resumeHoldUri = uri
             return@LaunchedEffect
         }
         if (!firstFrameReady) return@LaunchedEffect
         // Wait briefly for hardware decoder to present a frame, try fast PixelCopy/TextureView first,
         // then fall back to MediaMetadataRetriever if the HWC plane is protected/unreadable.
         delay(600L)
-        if (resumeHoldBitmap != null) return@LaunchedEffect
+        if (resumeHoldUri == uri && resumeHoldBitmap != null) return@LaunchedEffect
         var captured: Bitmap? = null
         if (useHardwareSurface) {
             val sv = surfaceRef
@@ -195,6 +197,7 @@ fun AerialVideoSurface(
         if (captured != null) {
             val bmp = captured
             resumeHoldBitmap = bmp.asImageBitmap()
+            resumeHoldUri = uri
             withContext(Dispatchers.IO) {
                 runCatching {
                     posterFile.parentFile?.mkdirs()
@@ -255,7 +258,6 @@ fun AerialVideoSurface(
         retryCount = 0
         retryToken = 0
         lastPlaybackPositionMs = 0L
-        resumeHoldBitmap = null
     }
 
     LaunchedEffect(uri, retryToken) {
@@ -263,17 +265,40 @@ fun AerialVideoSurface(
             delay(1_200L)
         }
         val resumed = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
-        // SHIELD-style freeze-frame capture: keep the last rendered video frame visible while the next clip prepares
-        val tv = textureRef
-        if (!loopSingle && firstFrameReady && tv != null && tv.isAvailable) {
-            val buf = holdBuffer?.takeIf { !it.isRecycled } ?: Bitmap.createBitmap(1280, 720, Bitmap.Config.ARGB_8888).also {
-                holdBuffer = it
+        // Seamless video-to-video freeze frame: keep the last rendered frame visible while the next clip prepares
+        // (works for both SurfaceView on Vidda and TextureView, and for both Aerial loops and Cinema Scenes).
+        if (firstFrameReady) {
+            var snap: ImageBitmap? = null
+            val buf = holdBuffer?.takeIf { !it.isRecycled }
+                ?: Bitmap.createBitmap(960, 540, Bitmap.Config.ARGB_8888).also { holdBuffer = it }
+            if (useHardwareSurface) {
+                val sv = surfaceRef
+                if (sv != null && sv.width > 0 && sv.height > 0 && sv.holder.surface.isValid) {
+                    var ok = false
+                    val latch = java.util.concurrent.CountDownLatch(1)
+                    runCatching {
+                        PixelCopy.request(sv, buf, { copyRes ->
+                            ok = (copyRes == PixelCopy.SUCCESS)
+                            latch.countDown()
+                        }, mainHandler)
+                    }.onFailure { latch.countDown() }
+                    withContext(Dispatchers.IO) { latch.await(160L, java.util.concurrent.TimeUnit.MILLISECONDS) }
+                    if (ok && !buf.isRecycled) snap = buf.asImageBitmap()
+                }
+            } else {
+                val tv = textureRef
+                if (tv != null && tv.isAvailable) {
+                    snap = runCatching { tv.getBitmap(buf)?.asImageBitmap() }.getOrNull()
+                }
             }
-            val snap = runCatching { tv.getBitmap(buf) }.getOrNull()
-            if (snap != null) {
-                holdFrameBitmap = snap.asImageBitmap()
+            val cover = snap ?: resumeHoldBitmap
+            if (cover != null) {
+                holdFrameBitmap = cover
                 holdAlpha.snapTo(1f)
             }
+        } else if (holdFrameBitmap == null && resumeHoldBitmap != null) {
+            holdFrameBitmap = resumeHoldBitmap
+            holdAlpha.snapTo(1f)
         }
         firstFrameReady = false
         player.stop()
@@ -319,6 +344,7 @@ fun AerialVideoSurface(
                                     PixelCopy.request(sv, buf, { copyRes ->
                                         if (copyRes == PixelCopy.SUCCESS && !buf.isRecycled) {
                                             resumeHoldBitmap = buf.asImageBitmap()
+                                            resumeHoldUri = uriRef
                                         }
                                     }, mainHandler)
                                 }
@@ -327,7 +353,10 @@ fun AerialVideoSurface(
                             val tv = textureRef
                             if (tv != null && tv.isAvailable) {
                                 val snap = runCatching { tv.getBitmap(buf) }.getOrNull()
-                                if (snap != null) resumeHoldBitmap = snap.asImageBitmap()
+                                if (snap != null) {
+                                    resumeHoldBitmap = snap.asImageBitmap()
+                                    resumeHoldUri = uriRef
+                                }
                             }
                         }
                     }
@@ -429,7 +458,7 @@ fun AerialVideoSurface(
         }
 
         val resumeFrozen = resumeHoldBitmap
-        if (resumeFrozen != null && !firstFrameReady) {
+        if (resumeFrozen != null && holdFrameBitmap == null && !firstFrameReady) {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 drawImage(
                     image = resumeFrozen,

@@ -176,13 +176,15 @@ fun BackdropLayer(
                     onVideoOpaqueChanged = { videoFullyOpaque = it },
                     modifier = Modifier.fillMaxSize(),
                 )
-                // Static 4K photo ON TOP while buffering prevents any black SurfaceView/TextureView flash,
-                // then disappears completely once the first video frame is live (0 overdraw!).
-                if (bingWallpaper != null && !videoFullyOpaque) {
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        val dst = IntSize(size.width.roundToInt().coerceAtLeast(1), size.height.roundToInt().coerceAtLeast(1))
-                        drawImage(image = bingWallpaper.crispImage, dstSize = dst)
-                    }
+                // Never flash an unrelated Bing stock photo on top of Aerial video mode:
+                // AerialVideoSurface holds the last video frame / cached video poster itself,
+                // and only before any video frame is ever available we show a calm dark night backdrop.
+                if (!videoFullyOpaque) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color(0xFF070C1A)),
+                    )
                 }
             }
 

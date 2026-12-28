@@ -637,12 +637,15 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     private var lastHomeResumeMillis = 0L
     private var isHomeInForeground = true
+    private var wasStoppedSinceLastResume = false
 
     fun onHomeResumed() {
         val firstResume = lastHomeResumeMillis == 0L
         isHomeInForeground = true
+        val returningFromBackground = wasStoppedSinceLastResume
+        wasStoppedSinceLastResume = false
         val now = System.currentTimeMillis()
-        if (lastHomeResumeMillis > 0L && now - lastHomeResumeMillis > 8_000L &&
+        if (returningFromBackground && lastHomeResumeMillis > 0L && now - lastHomeResumeMillis > 8_000L &&
             prefs.aerialAutoRotateMinutes == -1 && allAerialVideos.size > 1
         ) {
             cycleAerialVideo(showToast = false)
@@ -674,6 +677,10 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         isHomeInForeground = false
         idleTimerJob?.cancel()
         idleTimerJob = null
+    }
+
+    fun onHomeStopped() {
+        wasStoppedSinceLastResume = true
     }
 
     fun onUserActivity() {
