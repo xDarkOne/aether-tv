@@ -30,6 +30,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
@@ -180,22 +181,33 @@ fun ControlCenterOverlay(
 ) {
     var page by remember(visible) { mutableStateOf(CcPage.MAIN) }
     var focusPageBodyToken by remember(visible) { mutableIntStateOf(0) }
+    var pendingBodyFocusTarget by remember(visible) { mutableStateOf<CcPage?>(null) }
     val firstFocus = remember { FocusRequester() }
     val hdmiFirstFocus = remember { FocusRequester() }
     val settingsFirstFocus = remember { FocusRequester() }
+    val mainTabFocus = remember { FocusRequester() }
+    val hdmiTabFocus = remember { FocusRequester() }
+    val settingsTabFocus = remember { FocusRequester() }
 
     LaunchedEffect(visible, focusPageBodyToken) {
         if (visible) {
-            delay(40L)
-            when (page) {
+            val target = pendingBodyFocusTarget ?: page
+            // Wait for the new page composition & layout before requesting focus
+            withFrameNanos { }
+            withFrameNanos { }
+            when (target) {
                 CcPage.MAIN -> runCatching { firstFocus.requestFocus() }
                 CcPage.HDMI -> runCatching { hdmiFirstFocus.requestFocus() }
                 CcPage.SETTINGS -> runCatching { settingsFirstFocus.requestFocus() }
             }
+            pendingBodyFocusTarget = null
         }
     }
 
     fun switchToPage(target: CcPage, focusBody: Boolean = true) {
+        if (focusBody) {
+            pendingBodyFocusTarget = target
+        }
         if (page != target) {
             page = target
         }
@@ -317,22 +329,43 @@ fun ControlCenterOverlay(
                             HeaderTabButton(
                                 symbol = TvOsSymbol.ControlCenter,
                                 highlighted = page == CcPage.MAIN,
-                                onSelect = { switchToPage(CcPage.MAIN, focusBody = false) },
+                                onSelect = { if (pendingBodyFocusTarget == null) switchToPage(CcPage.MAIN, focusBody = false) },
                                 onConfirm = { switchToPage(CcPage.MAIN, focusBody = true) },
+                                modifier = Modifier
+                                    .focusRequester(mainTabFocus)
+                                    .focusProperties {
+                                        left = FocusRequester.Cancel
+                                        right = if (showHdmiTab) hdmiTabFocus else settingsTabFocus
+                                        down = firstFocus
+                                    },
                             )
                             if (showHdmiTab) {
                                 HeaderTabButton(
                                     symbol = TvOsSymbol.Hdmi,
                                     highlighted = page == CcPage.HDMI,
-                                    onSelect = { switchToPage(CcPage.HDMI, focusBody = false) },
+                                    onSelect = { if (pendingBodyFocusTarget == null) switchToPage(CcPage.HDMI, focusBody = false) },
                                     onConfirm = { switchToPage(CcPage.HDMI, focusBody = true) },
+                                    modifier = Modifier
+                                        .focusRequester(hdmiTabFocus)
+                                        .focusProperties {
+                                            left = mainTabFocus
+                                            right = settingsTabFocus
+                                            down = hdmiFirstFocus
+                                        },
                                 )
                             }
                             HeaderTabButton(
                                 symbol = TvOsSymbol.Sliders,
                                 highlighted = page == CcPage.SETTINGS,
-                                onSelect = { switchToPage(CcPage.SETTINGS, focusBody = false) },
+                                onSelect = { if (pendingBodyFocusTarget == null) switchToPage(CcPage.SETTINGS, focusBody = false) },
                                 onConfirm = { switchToPage(CcPage.SETTINGS, focusBody = true) },
+                                modifier = Modifier
+                                    .focusRequester(settingsTabFocus)
+                                    .focusProperties {
+                                        left = if (showHdmiTab) hdmiTabFocus else mainTabFocus
+                                        right = FocusRequester.Cancel
+                                        down = settingsFirstFocus
+                                    },
                             )
                         }
                     }
@@ -355,7 +388,8 @@ fun ControlCenterOverlay(
                                             onClick = onOpenScreensaver,
                                             modifier = Modifier
                                                 .size(width = 124.dp, height = 122.dp)
-                                                .focusRequester(firstFocus),
+                                                .focusRequester(firstFocus)
+                                                .focusProperties { up = mainTabFocus },
                                         ) { fg, subFg ->
                                             Column(
                                                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -397,6 +431,7 @@ fun ControlCenterOverlay(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .height(56.dp)
+                                                    .focusProperties { up = mainTabFocus }
                                                     .edgeTabSwipe(onRight = { switchToPage(rightFromMain) }),
                                             ) { fg, subFg ->
                                                 Row(
@@ -871,7 +906,13 @@ fun ControlCenterOverlay(
                                                 rootHeightPx = rootHeightPx,
                                                 onClick = { onSelectInput(input) },
                                                 onLongPress = { onLongPressInput(input) },
-                                                modifier = if (idx == 0) Modifier.focusRequester(hdmiFirstFocus) else Modifier,
+                                                modifier = if (idx == 0) {
+                                                    Modifier
+                                                        .focusRequester(hdmiFirstFocus)
+                                                        .focusProperties { up = hdmiTabFocus }
+                                                } else {
+                                                    Modifier
+                                                },
                                             )
                                         }
                                         item(key = "hide_empty_hdmi") {
@@ -883,7 +924,13 @@ fun ControlCenterOverlay(
                                                 rootWidthPx = rootWidthPx,
                                                 rootHeightPx = rootHeightPx,
                                                 onClick = onToggleHideEmptyInputs,
-                                                modifier = if (inputs.isEmpty()) Modifier.focusRequester(hdmiFirstFocus) else Modifier,
+                                                modifier = if (inputs.isEmpty()) {
+                                                    Modifier
+                                                        .focusRequester(hdmiFirstFocus)
+                                                        .focusProperties { up = hdmiTabFocus }
+                                                } else {
+                                                    Modifier
+                                                },
                                             )
                                         }
                                     }
@@ -932,7 +979,9 @@ fun ControlCenterOverlay(
                                                 rootWidthPx = rootWidthPx,
                                                 rootHeightPx = rootHeightPx,
                                                 onClick = onCycleWallpaper,
-                                                modifier = Modifier.focusRequester(settingsFirstFocus),
+                                                modifier = Modifier
+                                                    .focusRequester(settingsFirstFocus)
+                                                    .focusProperties { up = settingsTabFocus },
                                             )
                                         }
                                         item {
@@ -1433,6 +1482,7 @@ private fun HeaderTabButton(
     highlighted: Boolean,
     onSelect: () -> Unit,
     onConfirm: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     var focused by remember { mutableStateOf(false) }
     var sawDown by remember { mutableStateOf(false) }
@@ -1445,7 +1495,7 @@ private fun HeaderTabButton(
 
     Box(
         contentAlignment = Alignment.Center,
-        modifier = Modifier
+        modifier = modifier
             .size(30.dp)
             .graphicsLayer {
                 val scale = scaleState.value

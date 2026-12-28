@@ -1,7 +1,13 @@
 package dev.xdark.aethertv.ui.components
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Matrix
+import android.media.MediaMetadataRetriever
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.view.PixelCopy
 import android.view.SurfaceView
 import android.view.TextureView
 import android.view.ViewGroup
@@ -42,7 +48,11 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import dev.xdark.aethertv.data.AerialVideoCache
 import dev.xdark.aethertv.platform.DevicePlatform
+import java.io.File
+import java.io.FileOutputStream
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 /**
@@ -83,7 +93,11 @@ fun AerialVideoSurface(
     val useHardwareSurface = remember(context, loopSingle) { loopSingle && DevicePlatform.isVidda(context) }
     var holdFrameBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
     var holdBuffer by remember { mutableStateOf<Bitmap?>(null) }
+    var resumeHoldBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
+    var resumeHoldBuffer by remember { mutableStateOf<Bitmap?>(null) }
+    var lastPlaybackPositionMs by remember { mutableStateOf(0L) }
     val holdAlpha = remember { Animatable(0f) }
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
 
     val videoAlphaState = animateFloatAsState(
         targetValue = if (firstFrameReady) 1f else 0f,
@@ -108,14 +122,15 @@ fun AerialVideoSurface(
         player.repeatMode = if (loopSingle) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
     }
 
-    LaunchedEffect(firstFrameReady) {
+    LaunchedEffect(firstFrameReady, resumeHoldBitmap) {
         if (firstFrameReady && holdFrameBitmap != null) {
             holdAlpha.animateTo(0f, animationSpec = tween(durationMillis = 220))
             holdFrameBitmap = null
         }
         if (!firstFrameReady) {
             textureRef?.isOpaque = false
-            onVideoOpaqueRef?.invoke(false)
+            // Keep BackdropLayer's static Bing photo hidden while we hold our own exact frozen video frame
+            onVideoOpaqueRef?.invoke(resumeHoldBitmap != null)
         } else {
             if (!useHardwareSurface) {
                 // Wait for the 420ms fade-in to complete, then mark TextureView opaque so
@@ -125,6 +140,68 @@ fun AerialVideoSurface(
             if (firstFrameReady) {
                 textureRef?.isOpaque = true
                 onVideoOpaqueRef?.invoke(true)
+            }
+        }
+    }
+
+    // Load cached video poster frame (or extract once on IO) so returning from full-screen apps
+    // or cold-launching never flashes an unrelated static Bing wallpaper.
+    LaunchedEffect(uri, firstFrameReady) {
+        if (resumeHoldBitmap != null) return@LaunchedEffect
+        val posterFile = aerialPosterFile(context, uri)
+        val cached = withContext(Dispatchers.IO) {
+            if (posterFile.isFile && posterFile.length() > 1024L) {
+                runCatching { BitmapFactory.decodeFile(posterFile.absolutePath)?.asImageBitmap() }.getOrNull()
+            } else {
+                null
+            }
+        }
+        if (cached != null) {
+            resumeHoldBitmap = cached
+            return@LaunchedEffect
+        }
+        if (!firstFrameReady) return@LaunchedEffect
+        // Wait briefly for hardware decoder to present a frame, try fast PixelCopy/TextureView first,
+        // then fall back to MediaMetadataRetriever if the HWC plane is protected/unreadable.
+        delay(600L)
+        if (resumeHoldBitmap != null) return@LaunchedEffect
+        var captured: Bitmap? = null
+        if (useHardwareSurface) {
+            val sv = surfaceRef
+            if (sv != null && sv.width > 0 && sv.height > 0 && sv.holder.surface.isValid) {
+                val buf = Bitmap.createBitmap(960, 540, Bitmap.Config.ARGB_8888)
+                var ok = false
+                val latch = java.util.concurrent.CountDownLatch(1)
+                runCatching {
+                    PixelCopy.request(sv, buf, { res ->
+                        ok = (res == PixelCopy.SUCCESS)
+                        latch.countDown()
+                    }, mainHandler)
+                }.onFailure { latch.countDown() }
+                withContext(Dispatchers.IO) { latch.await(400L, java.util.concurrent.TimeUnit.MILLISECONDS) }
+                if (ok) captured = buf else buf.recycle()
+            }
+        } else {
+            val tv = textureRef
+            if (tv != null && tv.isAvailable) {
+                val buf = Bitmap.createBitmap(960, 540, Bitmap.Config.ARGB_8888)
+                val snap = runCatching { tv.getBitmap(buf) }.getOrNull()
+                if (snap != null) captured = snap else buf.recycle()
+            }
+        }
+        if (captured == null) {
+            captured = withContext(Dispatchers.IO) { extractVideoPosterBitmap(uri) }
+        }
+        if (captured != null) {
+            val bmp = captured
+            resumeHoldBitmap = bmp.asImageBitmap()
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    posterFile.parentFile?.mkdirs()
+                    FileOutputStream(posterFile).use { out ->
+                        bmp.compress(Bitmap.CompressFormat.JPEG, 82, out)
+                    }
+                }
             }
         }
     }
@@ -168,12 +245,17 @@ fun AerialVideoSurface(
             onVideoOpaqueRef?.invoke(false)
             holdBuffer?.let { if (!it.isRecycled) it.recycle() }
             holdBuffer = null
+            resumeHoldBuffer?.let { if (!it.isRecycled) it.recycle() }
+            resumeHoldBuffer = null
+            resumeHoldBitmap = null
         }
     }
 
     LaunchedEffect(uri) {
         retryCount = 0
         retryToken = 0
+        lastPlaybackPositionMs = 0L
+        resumeHoldBitmap = null
     }
 
     LaunchedEffect(uri, retryToken) {
@@ -224,7 +306,33 @@ fun AerialVideoSurface(
     DisposableEffect(lifecycleOwner, player) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_PAUSE -> player.pause()
+                Lifecycle.Event.ON_PAUSE -> {
+                    val pos = runCatching { player.currentPosition }.getOrDefault(0L)
+                    if (pos > 0L) lastPlaybackPositionMs = pos
+                    if (firstFrameReady) {
+                        val buf = resumeHoldBuffer?.takeIf { !it.isRecycled }
+                            ?: Bitmap.createBitmap(960, 540, Bitmap.Config.ARGB_8888).also { resumeHoldBuffer = it }
+                        if (useHardwareSurface) {
+                            val sv = surfaceRef
+                            if (sv != null && sv.width > 0 && sv.height > 0 && sv.holder.surface.isValid) {
+                                runCatching {
+                                    PixelCopy.request(sv, buf, { copyRes ->
+                                        if (copyRes == PixelCopy.SUCCESS && !buf.isRecycled) {
+                                            resumeHoldBitmap = buf.asImageBitmap()
+                                        }
+                                    }, mainHandler)
+                                }
+                            }
+                        } else {
+                            val tv = textureRef
+                            if (tv != null && tv.isAvailable) {
+                                val snap = runCatching { tv.getBitmap(buf) }.getOrNull()
+                                if (snap != null) resumeHoldBitmap = snap.asImageBitmap()
+                            }
+                        }
+                    }
+                    player.pause()
+                }
                 // Release hardware 4K MediaCodec & buffers on ON_STOP so foreground players (Kodi/LAMPA/YouTube) aren't starved
                 Lifecycle.Event.ON_STOP -> {
                     firstFrameReady = false
@@ -234,6 +342,9 @@ fun AerialVideoSurface(
                 Lifecycle.Event.ON_RESUME -> if (activeRef) {
                     if (player.mediaItemCount == 0) {
                         player.setMediaItem(MediaItem.fromUri(uriRef))
+                        if (lastPlaybackPositionMs > 0L) {
+                            player.seekTo(lastPlaybackPositionMs)
+                        }
                     }
                     if (player.playbackState == Player.STATE_IDLE) player.prepare()
                     player.playWhenReady = true
@@ -316,6 +427,19 @@ fun AerialVideoSurface(
                 )
             }
         }
+
+        val resumeFrozen = resumeHoldBitmap
+        if (resumeFrozen != null && !firstFrameReady) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                drawImage(
+                    image = resumeFrozen,
+                    dstSize = IntSize(
+                        size.width.roundToInt().coerceAtLeast(1),
+                        size.height.roundToInt().coerceAtLeast(1),
+                    ),
+                )
+            }
+        }
     }
 }
 
@@ -347,4 +471,29 @@ private fun applyCenterCropTransform(
     val matrix = Matrix()
     matrix.setScale(scaleX, scaleY, viewW / 2f, viewH / 2f)
     tv.setTransform(matrix)
+}
+
+private fun aerialPosterFile(context: android.content.Context, uri: String): File {
+    val key = uri.hashCode().toUInt().toString(16)
+    return File(File(context.cacheDir, "aerial_posters"), "poster_$key.jpg")
+}
+
+private fun extractVideoPosterBitmap(uri: String): Bitmap? {
+    val retriever = MediaMetadataRetriever()
+    return try {
+        if (uri.startsWith("http://", ignoreCase = true) || uri.startsWith("https://", ignoreCase = true)) {
+            retriever.setDataSource(uri, emptyMap())
+        } else {
+            retriever.setDataSource(uri.removePrefix("file://"))
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            retriever.getScaledFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 960, 540)
+        } else {
+            retriever.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+        }
+    } catch (_: Throwable) {
+        null
+    } finally {
+        runCatching { retriever.release() }
+    }
 }
