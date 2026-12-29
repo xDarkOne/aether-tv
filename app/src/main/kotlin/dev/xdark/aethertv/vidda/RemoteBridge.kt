@@ -22,6 +22,7 @@ object RemoteBridge {
     const val ACTION_VOICE_LISTENING_STATE = "dev.xdark.aethertv.action.VOICE_LISTENING_STATE"
     const val ACTION_VOICE_STOP_LISTENING = "dev.xdark.aethertv.action.VOICE_STOP_LISTENING"
     const val ACTION_DEDUP_REMOTE = "dev.xdark.aethertv.action.DEDUP_REMOTE"
+    const val ACTION_LAUNCH_NETFLIX_INTRO = "dev.xdark.aethertv.action.LAUNCH_NETFLIX_INTRO"
 
     // Voice -> Keyboard / UI
     const val ACTION_DICTATE_RESULT = "dev.xdark.aethertv.action.DICTATE_RESULT"
@@ -49,6 +50,7 @@ object RemoteBridge {
     const val EXTRA_DICTATE_TEXT = "dictate_text"
     const val EXTRA_DICTATE_SUBMIT = "dictate_submit"
     const val EXTRA_VOICE_LISTENING = "voice_listening"
+    const val EXTRA_LAUNCH_ACTIVITY = "launch_activity"
 
     fun sendReloadPrefs(context: Context) {
         context.sendBroadcast(Intent(ACTION_RELOAD_PREFS).setPackage(context.packageName))
@@ -120,6 +122,14 @@ object RemoteBridge {
 
     fun sendDedupRemote(context: Context) {
         context.sendBroadcast(Intent(ACTION_DEDUP_REMOTE).setPackage(context.packageName))
+    }
+
+    fun sendLaunchNetflixIntro(context: Context, activityName: String) {
+        context.sendBroadcast(
+            Intent(ACTION_LAUNCH_NETFLIX_INTRO)
+                .setPackage(context.packageName)
+                .putExtra(EXTRA_LAUNCH_ACTIVITY, activityName),
+        )
     }
 
     fun broadcastRemoteState(

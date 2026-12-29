@@ -54,6 +54,7 @@ class AetherAccessibilityService : AccessibilityService() {
     private lateinit var switcherOverlay: TvOsAppSwitcherOverlay
     private lateinit var controlCenterOverlay: GlobalControlCenterOverlay
     private lateinit var systemOsdOverlay: ViddaSystemOsdOverlay
+    private lateinit var netflixIntroOverlay: NetflixIntroOverlay
     private lateinit var cecThermalMonitor: ViddaCecThermalMonitor
     private lateinit var sleepWatcher: ViddaSleepWatcher
     private lateinit var searchTypers: AppSearchTypers
@@ -125,6 +126,7 @@ class AetherAccessibilityService : AccessibilityService() {
     private var controlCenterJob: Job? = null
     private var voiceLaunchJob: Job? = null
     private var receiversRegistered = false
+    private var bridgeReceiverRegistered = false
     private var jmgoPowerReceiverRegistered = false
     private var lastWindowsCheckAtMs = 0L
 
@@ -294,6 +296,10 @@ class AetherAccessibilityService : AccessibilityService() {
                 RemoteBridge.ACTION_DEDUP_REMOTE -> {
                     scheduleDuplicateBindingGuard(delaysMs = longArrayOf(0L))
                 }
+                RemoteBridge.ACTION_LAUNCH_NETFLIX_INTRO -> {
+                    val activityName = intent.getStringExtra(RemoteBridge.EXTRA_LAUNCH_ACTIVITY).orEmpty()
+                    launchNetflixWithIntro(activityName)
+                }
             }
         }
     }
@@ -345,6 +351,7 @@ class AetherAccessibilityService : AccessibilityService() {
         )
 
         systemOsdOverlay = ViddaSystemOsdOverlay(this)
+        netflixIntroOverlay = NetflixIntroOverlay(this)
         if (DevicePlatform.isJmgo(this)) {
             jmgoSettingsTracker = JmgoSettingsAccessibilityTracker(this).also { it.warmUp() }
             jmgoSoundbarCec = JmgoSoundbarCecController(
@@ -400,6 +407,23 @@ class AetherAccessibilityService : AccessibilityService() {
         )
 
         reloadAllPreferences()
+        if (!bridgeReceiverRegistered) {
+            val bridgeFilter = IntentFilter().apply {
+                addAction(RemoteBridge.ACTION_RELOAD_PREFS)
+                addAction(RemoteBridge.ACTION_OPEN_APP_SWITCHER)
+                addAction(RemoteBridge.ACTION_SET_SLEEP_TIMER)
+                addAction(RemoteBridge.ACTION_PING_REMOTE)
+                addAction(RemoteBridge.ACTION_START_KEY_CAPTURE)
+                addAction(RemoteBridge.ACTION_STOP_KEY_CAPTURE)
+                addAction(RemoteBridge.ACTION_VOICE_RUN_TYPER)
+                addAction(RemoteBridge.ACTION_VOICE_SYSTEM_CMD)
+                addAction(RemoteBridge.ACTION_VOICE_LISTENING_STATE)
+                addAction(RemoteBridge.ACTION_DEDUP_REMOTE)
+                addAction(RemoteBridge.ACTION_LAUNCH_NETFLIX_INTRO)
+            }
+            ContextCompat.registerReceiver(this, bridgeReceiver, bridgeFilter, ContextCompat.RECEIVER_NOT_EXPORTED)
+            bridgeReceiverRegistered = true
+        }
         if (DevicePlatform.isJmgo(this) && !jmgoOverrideLauncher) {
             return
         }
@@ -434,20 +458,6 @@ class AetherAccessibilityService : AccessibilityService() {
                 addAction(Intent.ACTION_SCREEN_ON)
             }
             ContextCompat.registerReceiver(this, screenReceiver, screenFilter, ContextCompat.RECEIVER_NOT_EXPORTED)
-
-            val bridgeFilter = IntentFilter().apply {
-                addAction(RemoteBridge.ACTION_RELOAD_PREFS)
-                addAction(RemoteBridge.ACTION_OPEN_APP_SWITCHER)
-                addAction(RemoteBridge.ACTION_SET_SLEEP_TIMER)
-                addAction(RemoteBridge.ACTION_PING_REMOTE)
-                addAction(RemoteBridge.ACTION_START_KEY_CAPTURE)
-                addAction(RemoteBridge.ACTION_STOP_KEY_CAPTURE)
-                addAction(RemoteBridge.ACTION_VOICE_RUN_TYPER)
-                addAction(RemoteBridge.ACTION_VOICE_SYSTEM_CMD)
-                addAction(RemoteBridge.ACTION_VOICE_LISTENING_STATE)
-                addAction(RemoteBridge.ACTION_DEDUP_REMOTE)
-            }
-            ContextCompat.registerReceiver(this, bridgeReceiver, bridgeFilter, ContextCompat.RECEIVER_NOT_EXPORTED)
             receiversRegistered = true
         }
         if (DevicePlatform.isJmgo(this) && !jmgoPowerReceiverRegistered) {
@@ -474,8 +484,11 @@ class AetherAccessibilityService : AccessibilityService() {
         handler.removeCallbacksAndMessages(null)
         if (receiversRegistered) {
             runCatching { unregisterReceiver(screenReceiver) }
-            runCatching { unregisterReceiver(bridgeReceiver) }
             receiversRegistered = false
+        }
+        if (bridgeReceiverRegistered) {
+            runCatching { unregisterReceiver(bridgeReceiver) }
+            bridgeReceiverRegistered = false
         }
         if (jmgoPowerReceiverRegistered) {
             runCatching { unregisterReceiver(jmgoPowerReceiver) }
@@ -484,6 +497,7 @@ class AetherAccessibilityService : AccessibilityService() {
         if (::switcherOverlay.isInitialized) switcherOverlay.hide()
         if (::controlCenterOverlay.isInitialized) controlCenterOverlay.hide()
         if (::systemOsdOverlay.isInitialized) systemOsdOverlay.destroy()
+        if (::netflixIntroOverlay.isInitialized) netflixIntroOverlay.dismissImmediate()
         jmgoSettingsTracker?.destroy()
         jmgoSettingsTracker = null
         jmgoSoundbarCec?.destroy()
@@ -1143,6 +1157,42 @@ class AetherAccessibilityService : AccessibilityService() {
             ?: return
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         runCatching { startActivity(intent) }
+    }
+
+    private fun launchNetflixWithIntro(activityName: String) {
+        val pkg = "top.rootu.lampa"
+        val doLaunch = {
+            if (activityName.isNotBlank()) {
+                ViddaShortcuts.launchApp(this, pkg, activityName)
+            } else {
+                launchPackage(pkg)
+            }
+            Unit
+        }
+        if (!::netflixIntroOverlay.isInitialized) {
+            doLaunch()
+            return
+        }
+        scope.launch {
+            val isWarm = isPackageRunning(pkg)
+            if (isWarm) {
+                doLaunch()
+            } else {
+                netflixIntroOverlay.playAndLaunch(onLaunchApp = doLaunch)
+            }
+        }
+    }
+
+    private suspend fun isPackageRunning(pkg: String): Boolean {
+        if (::localAdb.isInitialized) {
+            val res = withTimeoutOrNull(450L) {
+                localAdb.shell("pidof $pkg", offerKey = false, timeoutMillis = 400)
+            }
+            if (res is AdbShellResult.Ok) {
+                return res.output.trim().any { it.isDigit() }
+            }
+        }
+        return ::recentTracker.isInitialized && recentTracker.list().contains(pkg)
     }
 
     private fun isHomeKey(event: KeyEvent): Boolean =

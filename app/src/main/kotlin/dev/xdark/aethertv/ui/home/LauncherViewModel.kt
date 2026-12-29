@@ -1123,7 +1123,11 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     fun launchApp(app: LauncherApp) {
         soundEngine.playSelectTick()
         closeFolder()
-        ViddaShortcuts.launchApp(getApplication(), app.packageName, app.activityName)
+        if (app.packageName == "top.rootu.lampa" && RemoteBridge.isAccessibilityEnabledInSystem(getApplication())) {
+            RemoteBridge.sendLaunchNetflixIntro(getApplication(), app.activityName)
+        } else {
+            ViddaShortcuts.launchApp(getApplication(), app.packageName, app.activityName)
+        }
     }
 
     fun launchMediaCard(card: MediaCard) {
