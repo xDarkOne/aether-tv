@@ -50,6 +50,7 @@ object VoiceCommandParser {
         ) to VoiceAppCategory.RUTUBE,
         listOf(
             "лампа", "лампе", "лампи", "лампу", "лампы", "lampa", "лампочка",
+            "нетфликс", "нетфликсе", "нетфликсу", "нетфликса", "netflix",
         ) to VoiceAppCategory.LAMPA,
         listOf(
             "кинопоиск", "кинопоиске", "кинопоиски", "кинопоиска", "кинопоиску",

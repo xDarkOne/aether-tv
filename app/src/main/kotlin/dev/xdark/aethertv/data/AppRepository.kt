@@ -149,7 +149,7 @@ class AppRepository(private val context: Context) {
         "io.gh.reisxd.tizentube.cobalt" -> "TizenTube"
         "org.smarttube.stable" -> "SmartTube"
         "ru.kinopoisk.tv" -> "Кинопоиск"
-        "top.rootu.lampa" -> "LAMPA"
+        "top.rootu.lampa" -> "Netflix"
         "atv.pingvi.lampishe" -> "Лампище"
         "net.gtvbox.vimuhd" -> "Vimu"
         "ru.rutube.app.tv" -> "RUTUBE"

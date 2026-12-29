@@ -299,7 +299,7 @@ class TvMediaRepository(
     private fun friendlyAppName(pkg: String, labels: Map<String, String>): String {
         return labels[pkg] ?: when (pkg) {
             "ru.kinopoisk.tv" -> "Кинопоиск"
-            "top.rootu.lampa" -> "LAMPA"
+            "top.rootu.lampa" -> "Netflix"
             "com.vk.tv" -> "VK Видео"
             "ru.rutube.app.tv", "ru.rutube.app" -> "RUTUBE"
             "me.pnsrc.futuba" -> "Futuba"

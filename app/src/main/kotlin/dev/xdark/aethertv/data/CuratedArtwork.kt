@@ -26,7 +26,7 @@ object CuratedArtwork {
     )
 
     private val brandTiles: Map<String, BrandTileSpec> = mapOf(
-        "top.rootu.lampa" to BrandTileSpec(R.drawable.shield_tile_lampa, R.drawable.shield_logo_lampa, 100f / 264f),
+        "top.rootu.lampa" to BrandTileSpec(R.drawable.shield_tile_netflix, R.drawable.shield_logo_netflix, 184f / 264f),
         "watch.kino" to BrandTileSpec(R.drawable.shield_tile_kinopub, R.drawable.shield_logo_kinopub, 108f / 264f),
         "innova.films.android.tv" to BrandTileSpec(R.drawable.shield_tile_kinoflex, R.drawable.shield_logo_kinoflex, 176f / 264f),
         "com.google.android.youtube.tv" to BrandTileSpec(R.drawable.shield_tile_youtube, R.drawable.shield_logo_youtube, 122f / 264f),
