@@ -1174,7 +1174,7 @@ class AetherAccessibilityService : AccessibilityService() {
             return
         }
         scope.launch {
-            val isWarm = isPackageRunning(pkg)
+            val isWarm = hasLiveActivity(pkg)
             if (isWarm) {
                 doLaunch()
             } else {
@@ -1183,16 +1183,33 @@ class AetherAccessibilityService : AccessibilityService() {
         }
     }
 
-    private suspend fun isPackageRunning(pkg: String): Boolean {
+    /**
+     * Distinguishes a warm resume (user pressed HOME while Lampa stayed alive in a task)
+     * from a cold launch (either process dead OR user exited Lampa via Back/Exit so
+     * MainActivity finished while Android kept the empty Linux process cached in RAM).
+     */
+    private suspend fun hasLiveActivity(pkg: String): Boolean {
         if (::localAdb.isInitialized) {
-            val res = withTimeoutOrNull(450L) {
-                localAdb.shell("pidof $pkg", offerKey = false, timeoutMillis = 400)
+            val res = withTimeoutOrNull(750L) {
+                localAdb.shell(
+                    "dumpsys activity activities | grep -F \"$pkg/\"; true",
+                    offerKey = false,
+                    timeoutMillis = 700,
+                )
             }
             if (res is AdbShellResult.Ok) {
-                return res.output.trim().any { it.isDigit() }
+                val live = res.output.lineSequence().any { line ->
+                    line.contains("Hist") &&
+                        line.contains("ActivityRecord{") &&
+                        line.contains("$pkg/") &&
+                        !line.contains(" f}}")
+                }
+                android.util.Log.i("AetherNetflixIntro", "hasLiveActivity($pkg)=$live (via dumpsys)")
+                return live
             }
+            android.util.Log.w("AetherNetflixIntro", "hasLiveActivity($pkg) adb unavailable: $res")
         }
-        return ::recentTracker.isInitialized && recentTracker.list().contains(pkg)
+        return false
     }
 
     private fun isHomeKey(event: KeyEvent): Boolean =
