@@ -18,6 +18,7 @@ keystore.properties
 *.aab
 *.ap_
 *.mp4
+!app/src/main/res/raw/netflix_intro.mp4
 
 # IDE files
 .idea/
