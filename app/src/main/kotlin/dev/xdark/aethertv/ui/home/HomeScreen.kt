@@ -88,6 +88,7 @@ import dev.xdark.aethertv.ui.components.AllAppsOverlay
 import dev.xdark.aethertv.ui.components.AmbientScreensaver
 import dev.xdark.aethertv.ui.components.AppContextMenu
 import dev.xdark.aethertv.ui.components.BackdropLayer
+import dev.xdark.aethertv.ui.components.resolveEffectiveBackdrop
 import dev.xdark.aethertv.ui.components.ControlCenterOverlay
 import dev.xdark.aethertv.ui.components.DiagnosticsOverlay
 import dev.xdark.aethertv.ui.components.FolderContextMenuOverlay
@@ -464,27 +465,53 @@ fun HomeScreen(
                     }
                 },
         ) {
-            // 1. Atmospheric 4K / dynamic tvOS / Aerial 4K Video backdrop
+            val hasNonScreensaverModal = state.hasAnyModalOpen && !state.isScreensaverOpen
+            val effectiveBackdrop = resolveEffectiveBackdrop(
+                wallpaperPreset = state.wallpaperPreset,
+                activeAerialVideoUri = state.activeAerialVideo.uri,
+                activeCinemaScene = state.activeCinemaScene,
+                isScreensaverOpen = state.isScreensaverOpen,
+                useAerialVideoScreensaver = state.useAerialVideoScreensaver,
+                isScrolledIntoGrid = isScrolledIntoGrid,
+                hasAnyModalOpen = state.hasAnyModalOpen,
+                isControlCenterOpen = state.isControlCenterOpen,
+                hasActiveTopShelf = activeTopShelf != null,
+            )
+            val homeContentAlphaState = animateFloatAsState(
+                targetValue = if (state.isScreensaverOpen) 0f else 1f,
+                animationSpec = tween(durationMillis = if (state.isScreensaverOpen) 380 else 240),
+                label = "homeContentScreensaverAlpha",
+            )
+
+            // 1. Single shared atmospheric 4K / dynamic tvOS / Aerial 4K Video backdrop
+            // Shared seamlessly with AmbientScreensaver so exiting screensaver never tears down
+            // or recreates ExoPlayer / SurfaceView (zero black flash, zero playback reset).
             BackdropLayer(
-                preset = state.wallpaperPreset,
+                preset = effectiveBackdrop.preset,
                 bingWallpaper = state.bingWallpaper,
                 focusedApp = state.focusedApp,
                 focusedAccentColor = state.focusedAccentColor,
                 focusedInDock = state.focusedInDock,
-                isScrolledIntoGrid = isScrolledIntoGrid,
-                dimForOverlay = state.hasAnyModalOpen && !state.isControlCenterOpen,
-                aerialVideoUri = if (state.isScreensaverOpen) null else state.activeAerialVideo.uri,
-                cinemaScene = if (state.isScreensaverOpen) null else state.activeCinemaScene,
-                onAdvanceCinemaScene = { viewModel.advanceCinemaScene(preferTrailer = state.focusedApp?.packageName == "top.rootu.lampa") },
-                suppressBrandHero = activeTopShelf != null,
-                pauseVideo = activeTopShelf != null || state.hasAnyModalOpen,
+                isScrolledIntoGrid = effectiveBackdrop.isScrolledIntoGrid,
+                dimForOverlay = effectiveBackdrop.dimForOverlay,
+                enableDrift = effectiveBackdrop.enableDrift,
+                aerialVideoUri = effectiveBackdrop.aerialVideoUri,
+                cinemaScene = effectiveBackdrop.cinemaScene,
+                onAdvanceCinemaScene = {
+                    viewModel.advanceCinemaScene(
+                        preferTrailer = !state.isScreensaverOpen && state.focusedApp?.packageName == "top.rootu.lampa",
+                    )
+                },
+                suppressBrandHero = effectiveBackdrop.suppressBrandHero,
+                pauseVideo = effectiveBackdrop.pauseVideo,
             )
 
             // 1b. Full-bleed Movie/Show Hero Backdrop when live Top Shelf is active
             if (activeTopShelf != null) {
                 TopShelfMediaBackdrop(
                     heroCard = activeTopShelf.heroCard,
-                    dimmedForGrid = isScrolledIntoGrid || state.hasAnyModalOpen,
+                    dimmedForGrid = isScrolledIntoGrid || hasNonScreensaverModal,
+                    modifier = Modifier.graphicsLayer { alpha = homeContentAlphaState.value },
                 )
             }
 
@@ -494,6 +521,7 @@ fun HomeScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .graphicsLayer { alpha = homeContentAlphaState.value }
                     .focusProperties {
                         canFocus = !state.hasAnyModalOpen
                         onEnter = { if (state.hasAnyModalOpen) cancelFocusChange() }
@@ -1099,10 +1127,7 @@ fun HomeScreen(
             // 10. Fullscreen Aerial 4K Video / Photo Ambient Screensaver (with Weather & Now Playing)
             AmbientScreensaver(
                 visible = state.isScreensaverOpen,
-                preset = state.wallpaperPreset,
-                bingWallpaper = state.bingWallpaper,
-                cinemaScene = state.activeCinemaScene,
-                useAerialVideo = state.useAerialVideoScreensaver,
+                useAerialVideo = state.useAerialVideoScreensaver || state.wallpaperPreset == WallpaperPreset.AERIAL_VIDEO,
                 aerialVideo = state.activeAerialVideo,
                 aerialAutoRotateMinutes = state.aerialAutoRotateMinutes,
                 timeText = state.timeText,
@@ -1111,7 +1136,6 @@ fun HomeScreen(
                 weather = state.weather,
                 nowPlaying = state.nowPlaying,
                 onCycleAerialVideo = { viewModel.cycleAerialVideo() },
-                onAdvanceCinemaScene = { viewModel.advanceCinemaScene() },
                 onPlayPause = viewModel::playPauseMedia,
                 onSkipNext = viewModel::skipNextMedia,
                 onDismiss = viewModel::closeScreensaver,

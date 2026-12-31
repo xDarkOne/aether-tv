@@ -43,10 +43,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.tv.material3.Text
 import dev.xdark.aethertv.data.AerialVideo
-import dev.xdark.aethertv.data.BingWallpaper
-import dev.xdark.aethertv.data.CinemaScene
 import dev.xdark.aethertv.model.NowPlayingInfo
-import dev.xdark.aethertv.model.WallpaperPreset
 import dev.xdark.aethertv.model.WeatherInfo
 import dev.xdark.aethertv.ui.theme.TvOsColors
 import dev.xdark.aethertv.ui.theme.TvOsTypography
@@ -54,9 +51,6 @@ import dev.xdark.aethertv.ui.theme.TvOsTypography
 @Composable
 fun AmbientScreensaver(
     visible: Boolean,
-    preset: WallpaperPreset,
-    bingWallpaper: BingWallpaper?,
-    cinemaScene: CinemaScene? = null,
     useAerialVideo: Boolean,
     aerialVideo: AerialVideo?,
     aerialAutoRotateMinutes: Int,
@@ -66,7 +60,6 @@ fun AmbientScreensaver(
     weather: WeatherInfo?,
     nowPlaying: NowPlayingInfo?,
     onCycleAerialVideo: () -> Unit,
-    onAdvanceCinemaScene: (() -> Unit)? = null,
     onPlayPause: () -> Unit,
     onSkipNext: () -> Unit,
     onDismiss: () -> Unit,
@@ -132,24 +125,6 @@ fun AmbientScreensaver(
                     }
                 },
         ) {
-            BackdropLayer(
-                preset = when {
-                    useAerialVideo && aerialVideo != null -> WallpaperPreset.AERIAL_VIDEO
-                    preset == WallpaperPreset.DYNAMIC_TVOS -> WallpaperPreset.AERIAL_BING
-                    else -> preset
-                },
-                bingWallpaper = bingWallpaper,
-                cinemaScene = cinemaScene,
-                onAdvanceCinemaScene = onAdvanceCinemaScene,
-                focusedApp = null,
-                focusedAccentColor = Color.Transparent,
-                focusedInDock = false,
-                isScrolledIntoGrid = false,
-                dimForOverlay = false,
-                enableDrift = true,
-                aerialVideoUri = aerialVideo?.uri,
-            )
-
             Box(
                 modifier = Modifier
                     .fillMaxSize()

@@ -76,6 +76,62 @@ private val ShieldDockBottomEdgeStops = arrayOf(
     1.00f to Color(0xD4030611),
 )
 
+internal data class EffectiveBackdropState(
+    val preset: WallpaperPreset,
+    val aerialVideoUri: String?,
+    val cinemaScene: CinemaScene?,
+    val isScrolledIntoGrid: Boolean,
+    val dimForOverlay: Boolean,
+    val enableDrift: Boolean,
+    val suppressBrandHero: Boolean,
+    val pauseVideo: Boolean,
+)
+
+/**
+ * Resolves the single shared BackdropLayer configuration for Home and AmbientScreensaver.
+ * Keeping one BackdropLayer alive across screensaver open/dismiss guarantees the active
+ * Aerial/Cinema ExoPlayer and SurfaceView/TextureView are never torn down or recreated.
+ */
+internal fun resolveEffectiveBackdrop(
+    wallpaperPreset: WallpaperPreset,
+    activeAerialVideoUri: String?,
+    activeCinemaScene: CinemaScene?,
+    isScreensaverOpen: Boolean,
+    useAerialVideoScreensaver: Boolean,
+    isScrolledIntoGrid: Boolean,
+    hasAnyModalOpen: Boolean,
+    isControlCenterOpen: Boolean,
+    hasActiveTopShelf: Boolean,
+): EffectiveBackdropState {
+    if (isScreensaverOpen) {
+        val screensaverPreset = when {
+            useAerialVideoScreensaver && !activeAerialVideoUri.isNullOrBlank() -> WallpaperPreset.AERIAL_VIDEO
+            wallpaperPreset == WallpaperPreset.DYNAMIC_TVOS -> WallpaperPreset.AERIAL_BING
+            else -> wallpaperPreset
+        }
+        return EffectiveBackdropState(
+            preset = screensaverPreset,
+            aerialVideoUri = activeAerialVideoUri,
+            cinemaScene = activeCinemaScene,
+            isScrolledIntoGrid = false,
+            dimForOverlay = false,
+            enableDrift = true,
+            suppressBrandHero = true,
+            pauseVideo = false,
+        )
+    }
+    return EffectiveBackdropState(
+        preset = wallpaperPreset,
+        aerialVideoUri = activeAerialVideoUri,
+        cinemaScene = activeCinemaScene,
+        isScrolledIntoGrid = isScrolledIntoGrid,
+        dimForOverlay = hasAnyModalOpen && !isControlCenterOpen,
+        enableDrift = false,
+        suppressBrandHero = hasActiveTopShelf,
+        pauseVideo = hasActiveTopShelf || hasAnyModalOpen,
+    )
+}
+
 /**
  * Zero-recomposition-per-frame atmospheric backdrop:
  * - On Home, enableDrift=false prevents continuous 60Hz full-screen GPU redraws while browsing.

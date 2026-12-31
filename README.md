@@ -98,11 +98,11 @@
 **Способ А — через ADB по Wi-Fi (рекомендуется):**
 ```bash
 adb connect <IP_ПРОЕКТОРА>:<PORT>
-adb install -r aether-tv-1.3.6-arm64.apk
+adb install -r aether-tv-1.3.7-arm64.apk
 ```
 
 **Способ Б — с флешки или через LocalSend:**
-1. Передайте `aether-tv-1.3.6-arm64.apk` на проектор через **LocalSend** или USB-флешку.
+1. Передайте `aether-tv-1.3.7-arm64.apk` на проектор через **LocalSend** или USB-флешку.
 2. Установите APK через встроенный файловый менеджер проектора.
 
 ### 3. Пройдите Мастер настройки
